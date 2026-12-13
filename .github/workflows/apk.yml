@@ -1,0 +1,103 @@
+name: APK Android
+
+# Un tag v1.2.0 compile l'APK signée et l'ajoute à la release, à côté de l'IPA.
+# Sur main ou lancé à la main : APK dans les artefacts du run (de debug si la clé n'est pas dans les secrets).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VITE_SPOTIFY_CLIENT_ID: ${{ vars.VITE_SPOTIFY_CLIENT_ID }}
+      VITE_SBM_CLIENT_ID: ${{ vars.VITE_SBM_CLIENT_ID }}
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$((MAJOR * 10000 + MINOR * 100 + PATCH))" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Le tag $GITHUB_REF_NAME ne correspond pas à la version de package.json ($VERSION)."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 absent : une release ne part pas avec une APK de debug."
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Dépendances
+        run: pnpm install --frozen-lockfile
+
+      - name: App web + sync Capacitor
+        run: |
+          pnpm exec vite build
+          pnpm exec cap sync android
+
+      - name: Build
+        working-directory: android
+        env:
+          SPOTIRUST_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SPOTIRUST_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SPOTIRUST_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION_ARGS="-PversionName=${{ steps.version.outputs.name }} -PversionCode=${{ steps.version.outputs.code }}"
+          mkdir -p ../out
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            export SPOTIRUST_KEYSTORE="$RUNNER_TEMP/spotirust.jks"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$SPOTIRUST_KEYSTORE"
+            ./gradlew assembleRelease $VERSION_ARGS
+            cp app/build/outputs/apk/release/app-release.apk "../out/SpotiRust-Android-${{ steps.version.outputs.name }}.apk"
+            rm -f "$SPOTIRUST_KEYSTORE"
+          else
+            echo "::warning::Clé de signature absente : APK de debug, à désinstaller avant chaque mise à jour."
+            ./gradlew assembleDebug $VERSION_ARGS
+            cp app/build/outputs/apk/debug/app-debug.apk "../out/SpotiRust-Android-${{ steps.version.outputs.name }}-debug.apk"
+          fi
+
+      - name: Empreinte
+        working-directory: out
+        run: for f in *.apk; do sha256sum "$f" > "$f.sha256"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpotiRust-Android
+          path: out/
+          if-no-files-found: error
+
+      - name: Ajout à la release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*

@@ -6,6 +6,7 @@ import { createFxChain, engineStatus, needsPcm, toPcmWav, DECODE_LIMIT_BYTES } f
 import { NativeAudio, NativePlayer, nativePlayback, nativeReady, prepareNative, downloadNative } from './native-audio.js';
 import { isrcOf } from './apple-haptics.js';
 import { crossfade } from './crossfade.js';
+import { Capacitor } from '@capacitor/core';
 
 const SEEK_STEP_S = 10;
 const RESTART_AFTER_S = 3;
@@ -15,6 +16,8 @@ const NATIVE_AHEAD = 3;
 const RESOLVE_AHEAD = 10;
 // Au-delà, le titre demandé n'est visiblement pas prêt : on coupe l'ancien pour que le son colle à la pochette.
 const SWITCH_PAUSE_MS = 150;
+// La WebView d'Android garde Web Audio en arrière-plan : les effets n'ont pas besoin du repli sans effets.
+const WEB_AUDIO_SURVIVES_BACKGROUND = Capacitor.getPlatform() === 'android';
 
 function shuffled(items) {
   const copy = [...items];
@@ -127,7 +130,7 @@ export class Player extends EventTarget {
   }
 
   followVisibility() {
-    if (document.hidden) return this.useElement(this.plainAudio);
+    if (document.hidden) return WEB_AUDIO_SURVIVES_BACKGROUND ? undefined : this.useElement(this.plainAudio);
     this.wake();
     if (this.audio === this.fxAudio) return;
     this.useElement(this.fxAudio).then(() => {

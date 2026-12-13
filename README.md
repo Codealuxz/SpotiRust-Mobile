@@ -1,8 +1,10 @@
-# SpotiRust iPhone
+# SpotiRust Mobile
 
-Version iPhone et Apple Watch de [SpotiRust](https://github.com/Codealuxz/SpotiRust), le client Spotify léger avec effets audio, paroles mot par mot et radios.
+Version iPhone, Apple Watch et Android de [SpotiRust](https://github.com/Codealuxz/SpotiRust), le client Spotify léger avec effets audio, paroles mot par mot et radios.
 
-- App iPhone en Capacitor (interface web en JS natif) avec un lecteur audio natif en Swift et des effets DSP écrits en Rust.
+- Une seule interface (Capacitor, JS natif) pour l'iPhone et Android.
+- iPhone : lecteur audio natif en Swift et effets DSP écrits en Rust.
+- Android : lecture et effets dans la WebView (Web Audio), connexion et synchro de compte identiques à l'iPhone.
 - Lecture du son via SB'Music, bibliothèque et pilotage des appareils via l'API Spotify.
 - Télécommande Spotify Connect : un titre lancé sur le PC suit sur l'écran verrouillé.
 - App Apple Watch : lecture en cours, Accueil, Bibliothèque, choix de l'appareil, et lecture directe sur la montre avec des écouteurs Bluetooth.
@@ -13,7 +15,8 @@ Version iPhone et Apple Watch de [SpotiRust](https://github.com/Codealuxz/SpotiR
 - Node.js 20+ et [pnpm](https://pnpm.io)
 - Une app Spotify sur le [dashboard développeur](https://developer.spotify.com/dashboard), avec l'URI de redirection `fr.codealuxz.spotirust://spotify-callback`
 - Un client SB'Music (identifiant, et le secret à coller au premier lancement)
-- Un compte Apple (gratuit ou payant) et un iPhone en mode développeur
+- iPhone : un compte Apple (gratuit ou payant) et un iPhone en mode développeur
+- Android : JDK 21 et le SDK Android (Android Studio ou les outils en ligne de commande)
 
 Le moteur d'effets Rust est déjà compilé dans `ios/App/SpotiRustDSP.xcframework` : Rust n'est utile que pour le modifier (`native-dsp/build-ios.sh`, sur macOS).
 
@@ -95,6 +98,41 @@ Dans Xcode, choisir son équipe dans Signing & Capabilities pour les cibles `App
 
 Pour que la montre apparaisse comme destination, l'activer dans Xcode une première fois (schéma `SpotiRustWatch`, montre choisie comme destination) : c'est ce qui fait apparaître le mode développeur sur la montre.
 
+## Android
+
+### Installer l'APK
+
+Chaque release contient `SpotiRust-Android-<version>.apk` (signée) et son empreinte `.sha256`. Sur le téléphone, ouvrir l'APK et autoriser l'installation d'apps inconnues pour le navigateur ou le gestionnaire de fichiers. Les mises à jour s'installent par-dessus.
+
+### Builder soi-même
+
+```bash
+pnpm build
+pnpm exec cap sync android
+pnpm exec cap run android
+```
+
+`cap run` compile et lance l'app sur un émulateur ou un téléphone branché (débogage USB activé). Pour seulement compiler : `cd android && ./gradlew assembleDebug`, l'APK sort dans `android/app/build/outputs/apk/debug/`.
+
+### Limites sur Android
+
+- Les effets s'appliquent au son SB'Music. Ils ne peuvent pas s'appliquer au son de l'app Spotify elle-même : Android ne permet pas de remplacer le son d'une autre app.
+- Pas encore de notification de lecture ni de contrôles sur l'écran verrouillé, et Android peut couper la lecture écran éteint au bout de quelques minutes.
+- Pas d'équivalent à la Musique tactile, au choix de sortie AirPlay ni à l'app montre.
+
+### Build par GitHub
+
+`.github/workflows/apk.yml` compile l'APK à chaque push sur `main` (artefacts du run) et la joint à la release pour un tag `v*`. Il lit dans les réglages du dépôt :
+
+| Nom | Type | Contenu |
+|---|---|---|
+| `ANDROID_KEYSTORE_BASE64` | secret | Clé de signature, en base64 |
+| `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD` | secret | Mots de passe de la clé |
+| `ANDROID_KEY_ALIAS` | secret | Alias de la clé |
+| `VITE_SPOTIFY_CLIENT_ID`, `VITE_SBM_CLIENT_ID` | variable | Client ID publics (aussi utilisés par l'IPA) |
+
+Sans clé, le workflow sort une APK de debug, et refuse de publier une release.
+
 ## Organisation
 
 | Dossier | Contenu |
@@ -102,4 +140,5 @@ Pour que la montre apparaisse comme destination, l'activer dans Xcode une premi�
 | `src/` | Interface (JS natif) : vues, lecteur, API Spotify et SB'Music |
 | `ios/App/App/` | Plugins natifs Swift : lecteur audio, écran verrouillé, barre d'onglets, relais montre |
 | `ios/App/SpotiRustWatch/` | App Apple Watch (SwiftUI) |
+| `android/` | Projet Android (Capacitor) |
 | `native-dsp/` | Effets audio en Rust, compilés en `SpotiRustDSP.xcframework` |

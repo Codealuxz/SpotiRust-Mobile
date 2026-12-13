@@ -5,6 +5,8 @@ import { readSecret, writeSecret, forgetSecret } from './secure.js';
 import { ApiError, detailOf } from './api-error.js';
 
 const EXPIRY_MARGIN_MS = 60_000;
+// Android ferme l'onglet avant de livrer le lien de retour : on laisse au retour le temps d'arriver.
+const BROWSER_CLOSE_GRACE_MS = 1500;
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -18,17 +20,23 @@ async function pkcePair() {
 function waitForRedirect(redirectUri) {
   return new Promise((resolve, reject) => {
     let listeners = [];
+    let settled = false;
     const cleanup = () => listeners.forEach((l) => l.remove());
     Promise.all([
       App.addListener('appUrlOpen', ({ url }) => {
-        if (!url.startsWith(redirectUri)) return;
+        if (settled || !url.startsWith(redirectUri)) return;
+        settled = true;
         cleanup();
         Browser.close().catch(() => {});
         resolve(new URL(url));
       }),
       Browser.addListener('browserFinished', () => {
-        cleanup();
-        reject(new Error('Connexion annulée'));
+        setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Connexion annulée'));
+        }, BROWSER_CLOSE_GRACE_MS);
       }),
     ]).then((handles) => { listeners = handles; });
   });

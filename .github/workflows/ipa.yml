@@ -17,6 +17,9 @@ jobs:
   ipa:
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      VITE_SPOTIFY_CLIENT_ID: ${{ vars.VITE_SPOTIFY_CLIENT_ID }}
+      VITE_SBM_CLIENT_ID: ${{ vars.VITE_SBM_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
 
