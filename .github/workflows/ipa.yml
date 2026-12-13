@@ -60,18 +60,19 @@ jobs:
 
       - name: Empaquetage IPA
         run: |
+          VERSION="$(node -p "require('./package.json').version")"
           mkdir -p out/Payload
           cp -R build/Build/Products/Release-iphoneos/App.app out/Payload/
-          cd out && zip -qry SpotiRust-unsigned.ipa Payload
+          cd out && zip -qry "SpotiRust-iPhone-$VERSION-unsigned.ipa" Payload && rm -rf Payload
 
       - uses: actions/upload-artifact@v4
         with:
           name: SpotiRust-unsigned
-          path: out/SpotiRust-unsigned.ipa
+          path: out/*.ipa
           if-no-files-found: error
 
       - name: Ajout à la release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/SpotiRust-unsigned.ipa
+          files: out/*.ipa
