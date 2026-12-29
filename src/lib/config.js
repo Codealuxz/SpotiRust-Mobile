@@ -8,7 +8,7 @@ export const SPOTIFY = {
   tokenUrl: 'https://accounts.spotify.com/api/token',
   api: 'https://api.spotify.com/v1',
   redirectUri: `${SCHEME}://spotify-callback`,
-  scopes: 'user-read-private user-read-email user-read-recently-played user-top-read user-library-read user-library-modify user-follow-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-read-playback-state user-modify-playback-state',
+  scopes: 'user-read-private user-read-email user-read-recently-played user-top-read user-library-read user-library-modify user-follow-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-read-playback-state user-modify-playback-state user-read-playback-position',
 };
 
 // Crossfade, l'ancien SB'Music. storageName garde l'ancien nom : les sessions déjà enregistrées sont rangées dessous.

@@ -113,7 +113,7 @@ function spread(tracks) {
   return result;
 }
 
-const isRateLimit = (error) => /Spotify 429/.test(error.message);
+const isRateLimit = (error) => error.status === 429;
 
 // Retrouve sur Spotify des titres proposés par Deezer ; un titre dont l'artiste ne correspond pas est écarté.
 async function findOnSpotify(tracks, step = () => {}) {

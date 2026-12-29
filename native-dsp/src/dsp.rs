@@ -61,6 +61,29 @@ const VINYL_WARMTH_HZ: f32 = 9_000.0;
 const VINYL_GATE_LEVEL: f32 = 0.004;
 const VINYL_GATE_SECONDS: f32 = 0.08;
 
+// Enhance : rouvre le haut du spectre perdu par la compression (étagère d'air + exciter) et dégage le bas-médium.
+const AIR_FREQUENCY_HZ: f32 = 11_000.0;
+const AIR_MAX_DB: f32 = 4.0;
+const DEBOUE_FREQUENCY_HZ: f32 = 320.0;
+const DEBOUE_QUALITY: f64 = 0.7;
+const DEBOUE_MAX_DB: f32 = -2.0;
+const EXCITER_CROSSOVER_HZ: f32 = 6_000.0;
+const EXCITER_DRIVE: f32 = 3.0;
+const EXCITER_MAX_MIX: f32 = 0.3;
+// Le son amélioré garde la sonie de l'original : mesure façon BS.1770 (les aigus pèsent plus), sans le grave,
+// qui écraserait la mesure. Sans ça, « plus fort » passerait pour « meilleur ».
+const MATCH_SECONDS: f32 = 0.5;
+const MATCH_SHELF_HZ: f32 = 1_500.0;
+const MATCH_SHELF_DB: f32 = 4.0;
+const MATCH_FLOOR: f64 = 1e-9;
+const MATCH_BLOCK_RATE: f64 = 0.01;
+const MATCH_RANGE: (f64, f64) = (0.5, 1.5);
+
+// Marge réservée avant les effets : un grave ou une bande montés au-delà de ces 6 dB font baisser tout le titre
+// d'autant, en fixe. Le boost s'entend en entier au lieu d'être repris par la garde ou le limiteur en sortie.
+const BOOST_FREE_DB: f32 = 6.0;
+const BOOST_ROOM_MAX_DB: f32 = 18.0;
+
 // Garde des graves : quand le grave fait déborder la sortie, on tasse le grave seul au lieu de laisser le limiteur
 // baisser tout le titre (voix et aigus « pompés » à chaque kick).
 const BASS_GUARD_CROSSOVER_HZ: f32 = 150.0;
@@ -722,6 +745,153 @@ impl Vinyl {
     }
 }
 
+/// Exciter : régénère des harmoniques au-dessus de la zone écrasée par la compression. Un passe-haut doux
+/// isole le haut du spectre, une saturation douce (tanh) y crée des harmoniques, réinjectées à bas niveau.
+/// Il embellit le son perçu, il ne récupère pas l'information jetée par l'encodage.
+struct Exciter {
+    lowpassed: [f32; 2],
+    coefficient: f32,
+}
+
+impl Exciter {
+    fn new(sample_rate: f32) -> Self {
+        let coefficient = 1.0 - (-std::f32::consts::TAU * EXCITER_CROSSOVER_HZ / sample_rate).exp();
+        Self { lowpassed: [0.0; 2], coefficient }
+    }
+
+    fn process(&mut self, frame: [f32; 2], amount: f32) -> [f32; 2] {
+        let mix = amount * EXCITER_MAX_MIX;
+        let drive = 1.0 + amount * EXCITER_DRIVE;
+        array::from_fn(|channel| {
+            self.lowpassed[channel] += self.coefficient * (frame[channel] - self.lowpassed[channel]);
+            let high = frame[channel] - self.lowpassed[channel];
+            frame[channel] + (high * drive).tanh() * mix
+        })
+    }
+
+    fn clear(&mut self) {
+        self.lowpassed = [0.0; 2];
+    }
+}
+
+/// Énergie d'un signal pondérée comme l'oreille.
+struct Loudness {
+    shelf: Biquad,
+    bass: [f64; 2],
+    bass_coefficient: f64,
+    power: f64,
+    power_coefficient: f64,
+}
+
+impl Loudness {
+    fn new(sample_rate: f32) -> Self {
+        let mut shelf = Biquad::BYPASSED;
+        shelf.tune(Shape::HighShelf, sample_rate, MATCH_SHELF_HZ, MATCH_SHELF_DB);
+        Self {
+            shelf,
+            bass: [0.0; 2],
+            bass_coefficient: 1.0 - (-TAU * f64::from(LEVEL_DETECTOR_HZ / sample_rate)).exp(),
+            power: 0.0,
+            power_coefficient: 1.0 - (-1.0 / f64::from(MATCH_SECONDS * sample_rate)).exp(),
+        }
+    }
+
+    fn measure(&mut self, frame: [f64; 2]) {
+        let weighted = self.shelf.process(frame);
+        let mut energy = 0.0;
+        for channel in 0..2 {
+            self.bass[channel] += (weighted[channel] - self.bass[channel]) * self.bass_coefficient;
+            energy += (weighted[channel] - self.bass[channel]).powi(2);
+        }
+        self.power += (energy - self.power) * self.power_coefficient;
+    }
+
+    fn clear(&mut self) {
+        self.shelf.state = [[0.0; 2]; 2];
+        self.bass = [0.0; 2];
+        self.power = 0.0;
+    }
+}
+
+/// Qualité du son : bas-médium dégagé, air, exciter, puis retour à la sonie d'entrée.
+struct Enhancer {
+    deboue: Biquad,
+    air: Biquad,
+    exciter: Exciter,
+    before: Loudness,
+    after: Loudness,
+    // Gain mesuré à pleine force, gardé quand l'effet est coupé : on compare à volume égal dès son retour.
+    matched: f64,
+    strength: f32,
+    gain: f64,
+}
+
+impl Enhancer {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            deboue: Biquad::BYPASSED,
+            air: Biquad::BYPASSED,
+            exciter: Exciter::new(sample_rate),
+            before: Loudness::new(sample_rate),
+            after: Loudness::new(sample_rate),
+            matched: 1.0,
+            strength: 0.0,
+            gain: 1.0,
+        }
+    }
+
+    fn process(&mut self, frame: [f64; 2], amount: f32) -> [f64; 2] {
+        self.before.measure(frame);
+        let shaped = self.air.process(self.deboue.process(frame)).map(|sample| sample as f32);
+        let enhanced = self.exciter.process(shaped, amount).map(f64::from);
+        self.after.measure(enhanced);
+        enhanced.map(|sample| sample * self.gain)
+    }
+
+    fn update(&mut self, sample_rate: f32, amount: &mut Smoothed) {
+        if amount.advance() {
+            if amount.value == 0.0 {
+                self.clear();
+                return;
+            }
+            self.air.tune(Shape::HighShelf, sample_rate, AIR_FREQUENCY_HZ, amount.value * AIR_MAX_DB);
+            self.deboue.tune(Shape::Peaking { quality: DEBOUE_QUALITY }, sample_rate, DEBOUE_FREQUENCY_HZ, amount.value * DEBOUE_MAX_DB);
+        }
+        if amount.value == 0.0 {
+            return;
+        }
+        if amount.value == amount.target {
+            if self.strength != amount.value {
+                self.strength = amount.value;
+                self.before.power = 0.0;
+                self.after.power = 0.0;
+            } else if self.before.power > MATCH_FLOOR && self.after.power > MATCH_FLOOR {
+                let wanted = (self.before.power / self.after.power).sqrt().clamp(MATCH_RANGE.0, MATCH_RANGE.1);
+                self.matched += (wanted - self.matched) * MATCH_BLOCK_RATE;
+            }
+            self.gain = self.matched;
+        } else {
+            let share = if self.strength == 0.0 { 1.0 } else { f64::from(amount.value / self.strength).min(1.0) };
+            self.gain = 1.0 + (self.matched - 1.0) * share;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.air.bypass();
+        self.deboue.bypass();
+        self.clear_state();
+    }
+
+    /// Vide les mémoires sans couper l'effet, après un échantillon invalide.
+    fn clear_state(&mut self) {
+        self.air.state = [[0.0; 2]; 2];
+        self.deboue.state = [[0.0; 2]; 2];
+        self.exciter.clear();
+        self.before.clear();
+        self.after.clear();
+    }
+}
+
 pub struct Processor {
     sample_rate: f32,
     target: Settings,
@@ -742,6 +912,8 @@ pub struct Processor {
     echo_mix: Smoothed,
     echo_delay_frames: Smoothed,
     echo: Echo,
+    enhance_amount: Smoothed,
+    enhancer: Enhancer,
     punch_amount: Smoothed,
     punch: Punch,
     lofi_amount: Smoothed,
@@ -752,6 +924,8 @@ pub struct Processor {
     vinyl_amount: Smoothed,
     vinyl: Vinyl,
     leveler: Leveler,
+    room_db: Smoothed,
+    room_gain: f64,
     bass_guard: BassGuard,
     limiter: Limiter,
     // Un effet dosé à zéro n'est pas calculé ; ses lignes à retard sont vidées une fois en s'arrêtant.
@@ -785,6 +959,8 @@ impl Processor {
             echo_mix: per_frame(0.0),
             echo_delay_frames: Smoothed::new(neutral.echo_time * sample_rate, DELAY_SMOOTHING_SECONDS, sample_rate),
             echo: Echo::new(sample_rate),
+            enhance_amount: per_block(0.0),
+            enhancer: Enhancer::new(sample_rate),
             punch_amount: per_block(0.0),
             punch: Punch::new(sample_rate),
             lofi_amount: per_block(0.0),
@@ -795,6 +971,8 @@ impl Processor {
             vinyl_amount: per_block(0.0),
             vinyl: Vinyl::new(sample_rate),
             leveler: Leveler::new(sample_rate),
+            room_db: per_block(0.0),
+            room_gain: 1.0,
             bass_guard: BassGuard::new(sample_rate),
             limiter: Limiter::new(sample_rate),
             reverb_live: false,
@@ -811,6 +989,7 @@ impl Processor {
         self.bass_db.target = settings.bass_db;
         self.lowpass_amount.target = settings.lowpass;
         self.vinyl_amount.target = settings.vinyl;
+        self.enhance_amount.target = settings.enhance;
         self.punch_amount.target = settings.punch;
         self.lofi_amount.target = settings.lofi;
         self.width.target = settings.width;
@@ -829,13 +1008,17 @@ impl Processor {
         }
         self.block_position = (self.block_position + 1) % BLOCK_FRAMES;
 
+        let room_gain = self.room_gain;
         let mut frame = self.leveler.process([left, right].map(|sample| {
             if sample.is_finite() { f64::from(sample.clamp(-INPUT_LIMIT, INPUT_LIMIT)) } else { 0.0 }
-        }));
+        })).map(|sample| sample * room_gain);
         for band in &mut self.bands[..self.layout_count] {
             frame = band.process(frame);
         }
         frame = self.lowpass.process(self.bass.process(frame));
+        if self.enhance_amount.value != 0.0 {
+            frame = self.enhancer.process(frame, self.enhance_amount.value);
+        }
         let mut shaped = [frame[0] as f32, frame[1] as f32];
         if self.punch_amount.value != 0.0 {
             shaped = self.punch.process(shaped, self.punch_amount.value);
@@ -906,6 +1089,10 @@ impl Processor {
 
     fn update_block(&mut self) {
         self.leveler.update(self.target.normalize);
+        self.room_db.target = self.boost_room_db();
+        if self.room_db.advance() {
+            self.room_gain = 10f64.powf(-f64::from(self.room_db.value) / 20.0);
+        }
         self.update_equalizer();
         if self.bass_db.advance() {
             if self.bass_db.value == 0.0 {
@@ -931,6 +1118,7 @@ impl Processor {
         self.width.advance();
         self.mono.advance();
         self.balance.advance();
+        self.enhancer.update(self.sample_rate, &mut self.enhance_amount);
         if self.punch_amount.advance() && self.punch_amount.value == 0.0 {
             self.punch.clear();
         }
@@ -939,6 +1127,11 @@ impl Processor {
         }
         self.pan_depth.advance();
         self.panner.retarget(self.pan_depth.value, self.target.pan8d_period, BLOCK_FRAMES as f32 / self.sample_rate);
+    }
+
+    fn boost_room_db(&self) -> f32 {
+        let band_boost = self.target.bands[..self.target.band_count].iter().map(|band| band.gain_db).fold(0.0, f32::max);
+        (self.target.bass_db + band_boost - BOOST_FREE_DB).clamp(0.0, BOOST_ROOM_MAX_DB)
     }
 
     /// Le nombre de bandes fixe la forme de chaque filtre (étagère ou cloche) : pour en changer
@@ -975,6 +1168,7 @@ impl Processor {
         self.bands.iter_mut().chain([&mut self.bass, &mut self.lowpass]).for_each(|filter| filter.state = [[0.0; 2]; 2]);
         self.echo.clear();
         self.reverb.clear();
+        self.enhancer.clear_state();
         self.bass_guard.clear();
         self.limiter.clear();
         self.leveler.clear();
@@ -993,8 +1187,6 @@ mod bass_guard_tests {
         let mut treble_in = 0.0f64;
         let mut treble_out = 0.0f64;
         let mut peak = 0.0f32;
-        let mut hp_in = 0.0f32;
-        let mut hp_out = 0.0f32;
         let mut prev_in = 0.0f32;
         let mut prev_out = 0.0f32;
         for n in 0..(sample_rate as usize) {
@@ -1005,8 +1197,8 @@ mod bass_guard_tests {
             let [out, _] = guard.process([input, input]);
             peak = peak.max(out.abs());
             // Passe-haut grossier : différence entre échantillons, l'aigu domine.
-            hp_in = input - prev_in;
-            hp_out = out - prev_out;
+            let hp_in = input - prev_in;
+            let hp_out = out - prev_out;
             prev_in = input;
             prev_out = out;
             if n > 24_000 {
@@ -1042,6 +1234,13 @@ mod tests {
         (*seed >> 8) as f32 / (1 << 23) as f32 - 1.0
     }
 
+    // Forme du filtre seule : on rajoute la marge que le moteur réserve avant les effets.
+    fn shape_db(params: &Params, frequency: f32) -> f32 {
+        let mut processor = processor(params);
+        let room = processor.boost_room_db();
+        gain_db(&mut processor, frequency) + room
+    }
+
     fn gain_db(processor: &mut Processor, frequency: f32) -> f32 {
         let amplitude = 0.02;
         let total = SAMPLE_RATE as usize * 2;
@@ -1061,8 +1260,8 @@ mod tests {
     fn low_shelf_boosts_bass_and_leaves_treble() {
         let params = Params { bass_db: 12.0, ..Params::default() };
 
-        let at_50_hz = gain_db(&mut processor(&params), 50.0);
-        let at_5_khz = gain_db(&mut processor(&params), 5_000.0);
+        let at_50_hz = shape_db(&params, 50.0);
+        let at_5_khz = shape_db(&params, 5_000.0);
 
         assert!((10.0..=12.2).contains(&at_50_hz), "gain à 50 Hz : {at_50_hz} dB");
         assert!(at_5_khz.abs() < 0.2, "gain à 5 kHz : {at_5_khz} dB");
@@ -1077,9 +1276,9 @@ mod tests {
         ];
         let params = Params { bands, ..Params::default() };
 
-        let at_30_hz = gain_db(&mut processor(&params), 30.0);
-        let at_1_khz = gain_db(&mut processor(&params), 1_000.0);
-        let at_18_khz = gain_db(&mut processor(&params), 18_000.0);
+        let at_30_hz = shape_db(&params, 30.0);
+        let at_1_khz = shape_db(&params, 1_000.0);
+        let at_18_khz = shape_db(&params, 18_000.0);
 
         assert!((-9.5..=-7.0).contains(&at_30_hz), "gain à 30 Hz : {at_30_hz} dB");
         assert!((5.0..=7.0).contains(&at_1_khz), "gain à 1 kHz : {at_1_khz} dB");
@@ -1214,6 +1413,7 @@ mod tests {
             pan8d_period: 3.0,
             lowpass: 0.3,
             punch: 1.0,
+            enhance: 1.0,
             karaoke: 1.0,
             lofi: 1.0,
             width: 1.0,
@@ -1241,6 +1441,34 @@ mod tests {
         }
     }
 
+    // Basses à +12 dB : elles doivent sortir nettement au-dessus du reste, sans que la garde ni le limiteur les reprennent.
+    #[test]
+    fn boosted_bass_stays_louder_than_the_rest() {
+        fn levels(params: &Params) -> (f64, f32) {
+            let mut processor = processor(params);
+            let total = SAMPLE_RATE as usize * 2;
+            let mut peak = 0.0f32;
+            let (mut low_ref, mut mid_ref) = ([0.0f64; 2], [0.0f64; 2]);
+            for frame in 0..total {
+                let input = sine(50.0, 0.2, frame) + sine(1_000.0, 0.2, frame);
+                let (left, _) = processor.process(input, input);
+                if frame >= total / 2 {
+                    peak = peak.max(left.abs());
+                    let t = frame as f64 / f64::from(SAMPLE_RATE);
+                    for (bin, frequency) in [(&mut low_ref, 50.0), (&mut mid_ref, 1_000.0)] {
+                        bin[0] += f64::from(left) * (std::f64::consts::TAU * frequency * t).cos();
+                        bin[1] += f64::from(left) * (std::f64::consts::TAU * frequency * t).sin();
+                    }
+                }
+            }
+            (20.0 * (low_ref[0].hypot(low_ref[1]) / mid_ref[0].hypot(mid_ref[1])).log10(), peak)
+        }
+        let (neutral, _) = levels(&Params::default());
+        let (boosted, peak) = levels(&Params { bass_db: 12.0, ..Params::default() });
+        assert!(peak < CEILING * 0.99, "le limiteur travaille : crête {peak}");
+        assert!(boosted - neutral > 10.0, "écart grave / médium : {} dB", boosted - neutral);
+    }
+
     #[test]
     fn limiter_holds_the_peak_without_crushing_the_level() {
         let mut processor = processor(&Params { bass_db: 15.0, ..Params::default() });
@@ -1261,6 +1489,63 @@ mod tests {
 
         assert!(late_peak > 0.9, "niveau écrasé : crête {late_peak}");
         assert!(longest_flat_run <= 2, "sommets aplatis sur {longest_flat_run} trames : le gain doit baisser avant la crête");
+    }
+
+    /// Niveau de sortie et part d'aigus d'un même bruit, avec ou sans qualité du son.
+    fn heard(params: &Params) -> (f64, f64) {
+        let mut processor = processor(params);
+        let mut seed = 7;
+        let (mut loudness, mut treble) = (Loudness::new(SAMPLE_RATE), 0.0f64);
+        let (mut pink, mut low) = (0.0f32, 0.0f32);
+        let frames = SAMPLE_RATE as usize * 6;
+        for frame in 0..frames {
+            pink += (noise(&mut seed) - pink) * 0.2;
+            let input = pink * 0.2 + sine(60.0, 0.1, frame);
+            let (left, right) = processor.process(input, input);
+            if frame >= frames / 2 {
+                loudness.measure([f64::from(left), f64::from(right)]);
+                low += (left - low) * 0.6;
+                treble += f64::from(left - low).powi(2);
+            }
+        }
+        (10.0 * loudness.power.log10(), 10.0 * treble.log10())
+    }
+
+    #[test]
+    fn enhance_opens_the_treble_at_the_same_loudness() {
+        for bass_db in [0.0, 6.0, 12.0] {
+            let plain = heard(&Params { bass_db, ..Params::default() });
+            for enhance in [0.5, 1.0] {
+                let enhanced = heard(&Params { bass_db, enhance, ..Params::default() });
+                let (level, treble) = (enhanced.0 - plain.0, enhanced.1 - plain.1);
+                println!("graves +{bass_db} dB, qualité {enhance} : volume {level:+.2} dB, aigus {treble:+.2} dB");
+                assert!(level.abs() < 0.3, "volume changé de {level} dB (graves {bass_db}, qualité {enhance})");
+                assert!(treble > 0.5, "aigus : {treble} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn enhance_survives_a_quick_comparison() {
+        let (on, off) = (Params { enhance: 1.0, ..Params::default() }, Params::default());
+        let mut processor = processor(&on);
+        let (mut previous, mut settled, mut switching) = (0.0f32, 0.0f32, 0.0f32);
+        for frame in 0..SAMPLE_RATE as usize * 6 {
+            if frame >= SAMPLE_RATE as usize * 4 && frame % 12_000 == 0 {
+                let held = (frame / 12_000) % 2 == 0;
+                processor.set_settings(Settings::from(if held { &off } else { &on }));
+            }
+            let input = sine(440.0, 0.3, frame);
+            let (left, _) = processor.process(input, input);
+            let step = (left - previous).abs();
+            previous = left;
+            if frame >= SAMPLE_RATE as usize * 4 {
+                switching = switching.max(step);
+            } else if frame >= SAMPLE_RATE as usize * 2 {
+                settled = settled.max(step);
+            }
+        }
+        assert!(switching <= settled * 1.25, "saut de {switching}, pente naturelle {settled}");
     }
 
     #[test]

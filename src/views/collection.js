@@ -1,9 +1,11 @@
-import { h, icon, cover, toast } from '../ui.js';
+import { h, icon, toast } from '../ui.js';
 import { fetchPlaylist, fetchPlaylistTracks, fetchLikedTracks, fetchAlbum, fetchArtist, fetchMe, isEditable } from '../lib/spotify.js';
 import { cycleShuffle, onSmartShuffle, isSmartShuffle, shuffleLabel } from '../lib/smart-shuffle.js';
 import { recommend } from '../lib/recommend.js';
 import { addTracks } from '../lib/playlist-tools.js';
-import { section, shelf, card, trackRow, errorState, emptyState, likedCover, backdrop, progressive, skeletonRows, skeletonCollection } from './common.js';
+import { onBuild, buildOf } from '../lib/smart.js';
+import { backdropOf } from '../lib/thumbs.js';
+import { section, shelf, card, trackRow, errorState, emptyState, art, backdrop, progressive, skeletonRows, skeletonCollection } from './common.js';
 import { playlistMenu, likedMenu, albumMenu, artistMenu } from './menus.js';
 import { menu } from './sheet.js';
 import { swipeActions } from './save.js';
@@ -49,14 +51,13 @@ function shuffleButton(ctx, cleanups) {
   return button;
 }
 
-export function hero(container, ctx, { kind, image, title, meta, round = false, liked = false, tracks, source, onMore, tools = [], cleanups = [] }) {
+export function hero(container, ctx, { kind, image, title, meta, round = false, liked = false, playlist = null, tracks, source, onMore, tools = [], cleanups = [] }) {
   const layer = backdrop(image, { liked });
   if (layer) container.prepend(layer);
   const playBtn = h('button', { class: 'bar-play', 'aria-label': `Lire ${title}`, disabled: !tracks.length, onclick: () => ctx.play(tracks, ctx.player.shuffle ? Math.floor(Math.random() * tracks.length) : 0, source) }, icon('play', 26));
   const more = onMore ? h('button', { class: 'bar-button', 'aria-label': 'Plus d’options', onclick: onMore }, icon('more', 22)) : null;
-  const art = liked ? likedCover({ size: HERO_COVER, className: 'hero-cover' }) : cover(image, { size: HERO_COVER, round, className: 'hero-cover' });
   return h('header', { class: 'hero' },
-    art,
+    art(image, { liked, playlist, size: HERO_COVER, round, className: 'hero-cover' }),
     h('div', { class: 'hero-text' },
       h('div', { class: 'view-kind' }, kind),
       h('h1', { class: 'view-title' }, title),
@@ -115,7 +116,7 @@ function filteredList(ctx, tracks, source, options) {
       if (state.desc) shown.reverse();
     }
     sortButton.lastChild.textContent = state.sort === 'custom' ? SORT_LABELS.custom : `${SORT_LABELS[state.sort]}${state.desc ? ' ↓' : ''}`;
-    holder.replaceChildren(shown.length ? trackList(ctx, shown, source, { ...options, playFrom: shown }) : emptyState(`Aucun titre pour « ${input.value.trim()} ».`, 'search'));
+    holder.replaceChildren(shown.length ? trackList(ctx, shown, source, { ...options, playFrom: shown }) : emptyState(state.query ? `Aucun titre pour « ${input.value.trim()} ».` : 'Aucun titre ici pour le moment.', state.query ? 'search' : undefined));
     ctx.markCurrent();
   }
   paint();
@@ -163,6 +164,23 @@ function recommendations(ctx, playlist, tracks, editable, alive) {
     list);
 }
 
+// Avancée d'une playlist intelligente en cours de remplissage, au-dessus de lignes fantômes.
+function buildPanel(id, cleanups) {
+  const text = h('span', { class: 'build-text' });
+  const count = h('span', { class: 'build-count' });
+  const fill = h('i', { class: 'build-fill' });
+  const node = h('div', { class: 'build', role: 'status' }, h('div', { class: 'build-head' }, text, count), h('div', { class: 'build-bar' }, fill));
+  const show = (build) => {
+    text.textContent = `${build.text}…`;
+    count.textContent = build.total ? `${build.done} / ${build.total}` : '';
+    fill.style.transform = `scaleX(${build.total ? Math.min(1, build.done / build.total) : 1})`;
+    node.classList.toggle('is-unknown', !build.total);
+  };
+  show(buildOf(id));
+  cleanups.push(onBuild((changed, build) => { if (changed === id && build) show(build); }));
+  return h('div', {}, node, skeletonRows(6));
+}
+
 async function renderPlaylist(body, ctx, target, { reload, fresh, alive, cleanups }) {
   if (target.kind === 'liked') {
     const tracks = await fetchLikedTracks();
@@ -174,16 +192,31 @@ async function renderPlaylist(body, ctx, target, { reload, fresh, alive, cleanup
       filteredList(ctx, tracks, source, {}),
     ];
   }
+  // Un remplissage qui commence ou se termine pendant que la page est ouverte la recharge.
+  let building = Boolean(buildOf(target.id));
+  cleanups.push(onBuild((id, build) => {
+    if (id !== target.id || Boolean(build) === building) return;
+    building = Boolean(build);
+    reload();
+  }));
   const [info, tracks, me] = await Promise.all([
     target.name && !fresh ? target : fetchPlaylist(target.id),
-    fetchPlaylistTracks(target.id),
+    building ? [] : fetchPlaylistTracks(target.id),
     ctx.state.me ?? fetchMe().catch(() => null),
   ]);
   ctx.state.me = me;
+  const image = await backdropOf(info);
+  if (!alive()) return [];
+  if (buildOf(info.id)) {
+    return [
+      hero(body.parentElement, ctx, { kind: 'Playlist', image, playlist: info, title: info.name, meta: [info.owner], tracks: [], source: '', cleanups }),
+      buildPanel(info.id, cleanups),
+    ];
+  }
   const editable = isEditable(info, me);
   const source = `Playlist · ${info.name}`;
   return [
-    hero(body.parentElement, ctx, { kind: 'Playlist', image: info.cover, title: info.name, meta: [info.owner, ...countOf(tracks)], tracks, source, cleanups, onMore: () => playlistMenu(ctx, info, tracks, { reload }) }),
+    hero(body.parentElement, ctx, { kind: 'Playlist', image, playlist: info, title: info.name, meta: [info.owner, ...countOf(tracks)], tracks, source, cleanups, onMore: () => playlistMenu(ctx, info, tracks, { reload }) }),
     info.description ? h('p', { class: 'hero-description' }, plainText(info.description)) : null,
     filteredList(ctx, tracks, source, { context: editable ? { playlist: info, onRemoved: reload } : null }),
     recommendations(ctx, info, tracks, editable, alive),
@@ -245,6 +278,7 @@ const RENDERERS = { playlist: renderPlaylist, liked: renderPlaylist, album: rend
 
 export function renderCollection(container, ctx, target) {
   let alive = true;
+  let turn = 0;
   let cleanups = [];
   const back = h('button', { class: 'icon-btn page-back floating-back', 'aria-label': 'Retour', onclick: () => ctx.back() }, icon('back'));
   const body = h('div', { class: 'collection' }, skeletonCollection({ round: target.kind === 'artist' }));
@@ -254,15 +288,18 @@ export function renderCollection(container, ctx, target) {
     cleanups = [];
   };
   const load = (fresh = false) => {
+    const mine = ++turn;
+    // Deux chargements peuvent se croiser : seul le dernier demandé s'affiche.
+    const current = () => alive && mine === turn;
     body.replaceChildren(skeletonCollection({ round: target.kind === 'artist' }));
     clean();
     container.querySelector(':scope > .view-backdrop')?.remove();
-    RENDERERS[target.kind](body, ctx, target, { reload: () => load(true), fresh, alive: () => alive, cleanups }).then((blocks) => {
-      if (!alive) return;
+    RENDERERS[target.kind](body, ctx, target, { reload: () => load(true), fresh, alive: current, cleanups }).then((blocks) => {
+      if (!current()) return;
       body.replaceChildren(...blocks);
       ctx.markCurrent();
     }, (error) => {
-      if (alive) body.replaceChildren(errorState(error, () => load(fresh)));
+      if (current()) body.replaceChildren(errorState(error, () => load(fresh)));
     });
   };
   load();

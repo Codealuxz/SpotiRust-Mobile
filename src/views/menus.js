@@ -5,13 +5,19 @@ import { isExcluded, setExcluded } from '../lib/excluded.js';
 import { SLEEP_MINUTES, durationLabel, sleepActive, remainingLabel, startSleep, stopSleep } from '../lib/sleep-timer.js';
 import { addTracks, removeTracks, readVersions, restoreVersion, versionLabel, playlistCsv, tracksInText, importTracks, describePlaylist, unavailableTracks, playableVersion, replaceTrack } from '../lib/playlist-tools.js';
 import { shuffled } from '../lib/prefs.js';
+import { isEpisode } from '../lib/podcasts.js';
+import { loadSmart, smartOf, FORGOTTEN_NAME } from '../lib/smart.js';
+import { LIKED_ID, FOLDER_ICONS, MAX_FOLDER_NAME, loadFolders, readFolders, folderOf, createFolder, renameFolder, setFolderIcon, deleteFolder, moveToFolder, isArchived, setArchived } from '../lib/folders.js';
 import { menu, promptSheet, confirmSheet, openSheet } from './sheet.js';
 import { renderRadio } from './pages.js';
 import { openVersionPicker } from './versions.js';
+import { createSmart, refreshSmart, editSmart, stopSmart } from './smart-rules.js';
+import { openThumbPicker } from './thumb-picker.js';
 
 // Menus contextuels du bureau (actions.js), posés en feuilles : titre, playlist, album, artiste, titres likés.
 const OPEN_URL = 'https://open.spotify.com';
 const NEW_PLAYLIST = 'Nouvelle playlist';
+const NEW_FOLDER = 'Nouveau dossier';
 const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
 
 const report = (error) => {
@@ -21,7 +27,7 @@ const report = (error) => {
 
 // Menus longs regroupés en sections titrées ; une section sans entrée disparaît avec son titre.
 function grouped(...sections) {
-  return sections.flatMap(([heading, ...items]) => {
+  return sections.filter(Boolean).flatMap(([heading, ...items]) => {
     const kept = items.filter(Boolean);
     return kept.length ? [{ heading }, ...kept] : [];
   });
@@ -154,22 +160,23 @@ function excludeItem(track) {
 // `context` : la playlist ouverte quand elle est modifiable, { playlist, onRemoved }.
 export function trackMenu(ctx, track, context = null) {
   const liked = ctx.isLiked(track);
+  const episode = isEpisode(track);
   menu(`${track.name} · ${track.artists.join(', ')}`, grouped(
     ['Lecture',
       { icon: 'playNext', label: 'Lire ensuite', run: () => { ctx.player.playNext(track); toast('Lu juste après'); } },
       { icon: 'queue', label: 'Ajouter à la file d’attente', run: () => { ctx.player.addToQueue(track); toast('Ajouté à la file'); } },
-      { icon: 'radio', label: 'Lancer la radio', run: () => startRadio(ctx, track) }],
+      episode ? null : { icon: 'radio', label: 'Lancer la radio', run: () => startRadio(ctx, track) }],
     ['Bibliothèque',
-      { icon: liked ? 'checkCircle' : 'plusCircle', label: liked ? 'Retirer des Titres likés' : 'Enregistrer dans Titres likés', run: () => ctx.toggleLike(track) },
+      episode ? null : { icon: liked ? 'checkCircle' : 'plusCircle', label: liked ? 'Retirer des Titres likés' : 'Enregistrer dans Titres likés', run: () => ctx.toggleLike(track) },
       addItem(ctx, 'Ajouter à une playlist', () => [track.uri], context?.playlist?.id),
       context ? { icon: 'trash', label: 'Retirer de cette playlist', run: () => removeTracks(context.playlist, [track.uri]).then(() => { toast(`Retiré de « ${context.playlist.name} »`); context.onRemoved?.(); }, report) } : null],
-    ['Aller à',
+    episode ? null : ['Aller à',
       artistItem(ctx, track),
       { icon: 'disc', label: 'Aller à l’album', disabled: !track.albumId, run: () => ctx.open({ kind: 'album', id: track.albumId }) }],
     ['Plus',
-      wrongTrackItem(ctx.player, track),
-      excludeItem(track),
-      shareItem('track', track.id),
+      episode ? null : wrongTrackItem(ctx.player, track),
+      episode ? null : excludeItem(track),
+      shareItem(episode ? 'episode' : 'track', track.id),
       sleepItem()],
   ));
 }
@@ -316,11 +323,95 @@ function versionsItem(playlist, reload) {
   };
 }
 
+async function askFolderName(title, confirmLabel, name) {
+  const values = await promptSheet({ title, fields: [{ name: 'name', label: 'Nom du dossier', value: name, required: true, maxLength: MAX_FOLDER_NAME }], confirmLabel });
+  return values?.name ?? null;
+}
+
+async function newFolder(itemId = null) {
+  const name = await askFolderName(NEW_FOLDER, 'Créer', NEW_FOLDER);
+  if (!name) return;
+  try {
+    const folder = await createFolder(name);
+    if (itemId) await moveToFolder(itemId, folder.id);
+    toast(itemId ? `Rangée dans « ${folder.name} »` : 'Dossier créé');
+  } catch (error) {
+    report(error);
+  }
+}
+
+const moveTo = (itemId, folder) => moveToFolder(itemId, folder?.id ?? null).then(() => toast(folder ? `Rangée dans « ${folder.name} »` : 'Sortie du dossier'), report);
+
+function folderItem(itemId) {
+  return {
+    label: 'Déplacer vers un dossier',
+    icon: 'folder',
+    children: () => {
+      const current = folderOf(itemId);
+      return [
+        ...readFolders().map((folder) => ({ label: folder.name, icon: folder.icon ?? 'folder', checked: folder === current, run: () => moveTo(itemId, folder) })),
+        ...(current ? [{ label: 'Retirer du dossier', icon: 'close', run: () => moveTo(itemId, null) }] : []),
+        { label: `${NEW_FOLDER}…`, icon: 'plus', run: () => newFolder(itemId) },
+      ];
+    },
+  };
+}
+
+function archiveItem(playlist) {
+  const archived = isArchived(playlist.id);
+  return {
+    label: archived ? 'Désarchiver' : 'Archiver',
+    icon: 'archive',
+    run: () => setArchived(playlist, !archived).then(() => toast(archived ? `« ${playlist.name} » revient dans la bibliothèque` : `« ${playlist.name} » archivée : elle reste dans Archives`), report),
+  };
+}
+
+export function folderMenu(folder) {
+  const chooseIcon = (name) => () => setFolderIcon(folder.id, name).catch(report);
+  menu(folder.name, [
+    { label: 'Renommer', icon: 'edit', run: async () => {
+      const name = await askFolderName('Renommer le dossier', 'Renommer', folder.name);
+      if (name) await renameFolder(folder.id, name).catch(report);
+    } },
+    { label: 'Changer l’icône', icon: folder.icon ?? 'folder', children: [
+      { label: 'Dossier', icon: 'folder', checked: !folder.icon, run: chooseIcon(null) },
+      ...FOLDER_ICONS.map(([name, label]) => ({ label, icon: name, checked: folder.icon === name, run: chooseIcon(name) })),
+    ] },
+    { label: 'Supprimer le dossier', icon: 'trash', run: async () => {
+      const confirmed = await confirmSheet({ title: 'Supprimer ce dossier ?', message: `« ${folder.name} » disparaît, ses playlists restent dans ta bibliothèque.`, confirmLabel: 'Supprimer le dossier' });
+      if (confirmed) await deleteFolder(folder.id).then(() => toast('Dossier supprimé, ses playlists restent dans la liste'), report);
+    } },
+  ]);
+}
+
+// Le « + » de la bibliothèque ; `onCreated` recharge la liste quand une playlist vient de naître.
+export function createMenu(ctx, { onCreated } = {}) {
+  menu('Créer', [
+    { label: NEW_PLAYLIST, icon: 'playlistAdd', run: async () => { if (await createWith(ctx)) onCreated?.(); } },
+    { label: 'Playlist intelligente', icon: 'sparkle', run: () => createSmart(ctx, { onCreated }) },
+    { label: FORGOTTEN_NAME, icon: 'reset', run: () => createSmart(ctx, { forgotten: true, onCreated }) },
+    { label: NEW_FOLDER, icon: 'folder', run: () => newFolder() },
+  ]);
+}
+
+// Dossiers et archives ne rangent que la bibliothèque. Dans le doute (hors ligne), l'entrée reste proposée.
+async function inLibrary(ctx, id) {
+  if (ctx.state.playlists?.some((playlist) => playlist.id === id)) return true;
+  try {
+    return (await fetchPlaylists()).some((playlist) => playlist.id === id);
+  } catch (error) {
+    console.warn('Bibliothèque indisponible pour ce menu', error);
+    return true;
+  }
+}
+
+const localReady = () => Promise.all([loadFolders(), loadSmart()]).catch(report);
+
 const playAll = (ctx, tracks, source, shuffle) => ctx.play(shuffle ? shuffled(tracks) : tracks, 0, source);
 
 export async function playlistMenu(ctx, playlist, tracks, { reload } = {}) {
   const source = `Playlist · ${playlist.name}`;
-  const me = ctx.state.me ?? await fetchMe().catch(() => null);
+  const [me, filed] = await Promise.all([ctx.state.me ?? fetchMe().catch(() => null), inLibrary(ctx, playlist.id), localReady()]);
   const own = Boolean(me && playlist.ownerId === me.id);
   const editable = isEditable(playlist, me);
   menu(playlist.name, grouped(
@@ -328,7 +419,15 @@ export async function playlistMenu(ctx, playlist, tracks, { reload } = {}) {
       { label: 'Lire', icon: 'play', disabled: !tracks.length, run: () => playAll(ctx, tracks, source, false) },
       { label: 'Lecture aléatoire', icon: 'shuffle', disabled: !tracks.length, run: () => playAll(ctx, tracks, source, true) },
       { label: 'Ajouter à la file d’attente', icon: 'queue', disabled: !tracks.length, run: () => { tracks.forEach((track) => ctx.player.addToQueue(track)); toast(`${tracks.length} titres ajoutés à la file`); } }],
+    ['Playlist intelligente',
+      ...(smartOf(playlist.id) ? [
+        { label: 'Mettre à jour maintenant', icon: 'refresh', run: () => refreshSmart(playlist) },
+        { label: 'Modifier les règles', icon: 'sliders', run: () => editSmart(playlist) },
+        { label: 'Ne plus mettre à jour', icon: 'close', run: () => stopSmart(playlist) },
+      ] : [])],
     ['Bibliothèque',
+      filed ? folderItem(playlist.id) : null,
+      filed || isArchived(playlist.id) ? archiveItem(playlist) : null,
       addItem(ctx, 'Ajouter à une autre playlist', () => tracks.map((track) => track.uri), playlist.id),
       {
         label: 'Sauvegarde',
@@ -339,6 +438,7 @@ export async function playlistMenu(ctx, playlist, tracks, { reload } = {}) {
         ],
       }],
     ['Modifier',
+      { label: 'Changer la miniature…', icon: 'image', run: () => openThumbPicker(playlist, { own }) },
       own ? { label: 'Modifier les détails', icon: 'edit', run: () => editDetails(playlist, reload) } : null,
       own ? { label: 'Écrire la description', icon: 'sparkle', run: () => writeDescription(playlist, reload) } : null,
       own ? { label: 'Titres indisponibles…', icon: 'refresh', run: () => repairPlaylist(playlist, reload) } : null,
@@ -351,13 +451,16 @@ export async function playlistMenu(ctx, playlist, tracks, { reload } = {}) {
   ));
 }
 
-export function likedMenu(ctx, tracks, { reload } = {}) {
+export async function likedMenu(ctx, tracks, { reload } = {}) {
+  await localReady();
   menu('Titres likés', grouped(
     ['Lecture',
       { label: 'Lire', icon: 'play', disabled: !tracks.length, run: () => playAll(ctx, tracks, 'Titres likés', false) },
       { label: 'Lecture aléatoire', icon: 'shuffle', disabled: !tracks.length, run: () => playAll(ctx, tracks, 'Titres likés', true) }],
     ['Bibliothèque',
+      folderItem(LIKED_ID),
       addItem(ctx, 'Ajouter à une playlist', () => tracks.map((track) => track.uri)),
+      { label: 'Changer la miniature…', icon: 'image', run: () => openThumbPicker({ id: LIKED_ID, name: 'Titres likés', cover: null }) },
       { label: 'Actualiser', icon: 'refresh', run: () => reload?.() }],
     ['Plus',
       sleepItem()],
@@ -395,8 +498,10 @@ export function artistMenu(ctx, artist) {
 export async function itemMenu(ctx, item) {
   if (!item) return;
   try {
-    if (item.kind === 'liked') return likedMenu(ctx, await fetchLikedTracks());
-    if (item.kind === 'playlist') return playlistMenu(ctx, item, await fetchPlaylistTracks(item.id));
+    // Titres refusés (playlist d'un autre compte, réseau) : le menu s'ouvre quand même, pour ranger ou désarchiver.
+    const orNone = (loading) => loading.catch((error) => { report(error); return []; });
+    if (item.kind === 'liked') return await likedMenu(ctx, await orNone(fetchLikedTracks()));
+    if (item.kind === 'playlist') return await playlistMenu(ctx, item, await orNone(fetchPlaylistTracks(item.id)));
     if (item.kind === 'album') return albumMenu(ctx, item.tracks?.length ? item : await fetchAlbum(item.id));
     if (item.kind === 'artist') return artistMenu(ctx, item.tracks ? item : await fetchArtist(item.id));
     if (item.uri?.startsWith('spotify:track:') || item.durationMs != null) return trackMenu(ctx, item);

@@ -6,6 +6,9 @@ import { createFxChain, engineStatus, needsPcm, toPcmWav, DECODE_LIMIT_BYTES } f
 import { NativeAudio, NativePlayer, nativePlayback, nativeReady, prepareNative, downloadNative } from './native-audio.js';
 import { isrcOf } from './apple-haptics.js';
 import { crossfade } from './crossfade.js';
+import { mix } from './mix.js';
+import { isEpisode, episodeSource, resumeSeconds } from './podcasts.js';
+import { attachPluginEngine } from './plugin-engine.js';
 import { Capacitor } from '@capacitor/core';
 
 const SEEK_STEP_S = 10;
@@ -17,6 +20,11 @@ const RESOLVE_AHEAD = 10;
 // Au-delà, le titre demandé n'est visiblement pas prêt : on coupe l'ancien pour que le son colle à la pochette.
 const SWITCH_PAUSE_MS = 150;
 // La WebView d'Android garde Web Audio en arrière-plan : les effets n'ont pas besoin du repli sans effets.
+// Platine sur Android : le disque ralentit avant la pause et repart lancé. Le navigateur refuse une vitesse plus basse.
+const BRAKE_MS = 300;
+const SPIN_UP_MS = 150;
+const SPIN_STEP_MS = 16;
+const SLOWEST_RATE = 0.0625;
 const WEB_AUDIO_SURVIVES_BACKGROUND = Capacitor.getPlatform() === 'android';
 
 function shuffled(items) {
@@ -33,6 +41,7 @@ export class Player extends EventTarget {
     super();
     this.native = nativePlayback;
     this.startAt = 0;
+    this.restored = false;
     this.ahead = this.native ? NATIVE_AHEAD : PREFETCH_AHEAD;
     this.queue = [];
     this.original = [];
@@ -56,6 +65,9 @@ export class Player extends EventTarget {
     for (const element of [this.fxAudio, this.plainAudio]) element.preload = 'auto';
     this.audio = this.fxAudio;
     this.swapping = false;
+    // Podcast lu depuis son adresse publique : un autre domaine rendrait Web Audio muet, il passe sans effets.
+    this.direct = false;
+    this.spinning = 0;
 
     for (const element of [this.fxAudio, this.plainAudio]) {
       element.addEventListener('ended', () => { if (element === this.audio) this.onEnded(); });
@@ -88,6 +100,12 @@ export class Player extends EventTarget {
     this.pushEffects();
     crossfade.addEventListener('change', () => this.pushCrossfade());
     this.pushCrossfade();
+    mix.addEventListener('change', () => this.pushMix());
+    this.pushMix();
+  }
+
+  pushMix() {
+    NativePlayer.setMix({ on: mix.on, fade: mix.seconds }).catch((error) => console.warn('Mix refusé', error));
   }
 
   // Le natif enchaîne seul, même JS endormi : il lui faut la durée du fondu d'avance.
@@ -97,7 +115,7 @@ export class Player extends EventTarget {
 
   emit(type, detail) {
     this.dispatchEvent(new CustomEvent(type, { detail }));
-    if (type === 'queue' && this.native && this.index >= 0) this.prefetchAround(this.index);
+    if (type === 'queue' && this.native && this.index >= 0 && !this.restored) this.prefetchAround(this.index);
   }
 
   // iOS exige un geste utilisateur pour créer et démarrer le contexte audio : on le relance avant de charger le moteur.
@@ -124,16 +142,18 @@ export class Player extends EventTarget {
     const chain = await createFxChain(this.ctx, source, () => !this.audio.paused, (beat) => {
       if (!this.audio.paused) this.emit('beat', beat);
     });
+    await attachPluginEngine(this.ctx, chain.output).catch((error) => console.warn('Effets de plugins indisponibles', error));
     this.graph = { source, chain };
     chain.apply(this.fx);
     chain.setHaptics(this.musicHaptics.on, this.musicHaptics.full);
   }
 
   followVisibility() {
+    if (this.direct) return undefined;
     if (document.hidden) return WEB_AUDIO_SURVIVES_BACKGROUND ? undefined : this.useElement(this.plainAudio);
     this.wake();
-    if (this.audio === this.fxAudio) return;
-    this.useElement(this.fxAudio).then(() => {
+    if (this.audio === this.fxAudio) return undefined;
+    return this.useElement(this.fxAudio).then(() => {
       // Contexte audio pas relancé après l'interruption : mieux vaut rester sans effets que sans son.
       setTimeout(() => { if (this.ctx?.state !== 'running' && !this.fxAudio.paused) this.useElement(this.plainAudio); }, 600);
     });
@@ -182,6 +202,12 @@ export class Player extends EventTarget {
     NativePlayer.setEffects(engineParams(this.fx)).catch((error) => console.warn('Effets refusés par le lecteur natif', error));
   }
 
+  setVolume(volume) {
+    if (this.native) return NativePlayer.setVolume({ volume }).catch((error) => console.warn('Volume refusé', error));
+    for (const element of [this.fxAudio, this.plainAudio]) element.volume = volume;
+    return undefined;
+  }
+
   setSettings(settings) {
     this.fx = settings;
     if (this.native) this.pushEffects();
@@ -195,6 +221,7 @@ export class Player extends EventTarget {
   // La page a été rechargée (iOS libère la WebView en arrière-plan) alors que le natif garde le titre en pause :
   // on reprend sa file au lieu de tout relancer depuis le début.
   adoptNative(tracks, index, source = null) {
+    this.restored = false;
     this.source = source;
     this.original = tracks;
     this.queue = [...tracks];
@@ -205,7 +232,21 @@ export class Player extends EventTarget {
     this.prefetchAround(index);
   }
 
+  // Dernier titre d'une session passée : affiché en pause, chargé seulement quand on appuie sur lecture.
+  restore(tracks, index, source = null, position = 0) {
+    this.source = source;
+    this.original = tracks;
+    this.queue = [...tracks];
+    this.index = index;
+    this.startAt = position > 1 ? position : 0;
+    this.restored = true;
+    this.emit('queue');
+    this.emit('track', { track: this.queue[index], status: 'ready' });
+    this.emit('state');
+  }
+
   async playQueue(tracks, startIndex, source = null) {
+    this.startAt = 0;
     await this.ensureGraph();
     this.source = source;
     this.original = tracks;
@@ -264,6 +305,7 @@ export class Player extends EventTarget {
   async fetchAudio(track) {
     if (this.blobs.has(track.id)) return this.blobs.get(track.id);
     const job = (async () => {
+      if (isEpisode(track)) return this.fetchEpisode(track);
       const match = await resolveTrack(track);
       if (!match) return null;
       if (this.native) {
@@ -278,6 +320,16 @@ export class Player extends EventTarget {
     this.blobs.set(track.id, job);
     job.then((value) => { if (!value) this.blobs.delete(track.id); }, () => this.blobs.delete(track.id));
     return job;
+  }
+
+  // Fichier public du podcast, chez son hébergeur : jamais le jeton Crossfade.
+  async fetchEpisode(track) {
+    const source = await episodeSource(track);
+    if (!source) return null;
+    const match = { id: source.id };
+    if (!this.native) return { match, note: 'podcast : effets coupés', url: source.url, direct: true };
+    const duration = await nativeReady(source.id) ?? (await NativePlayer.prepare({ id: source.id, url: source.url })).duration;
+    return { match, note: null, id: source.id, duration };
   }
 
   // Un flux déjà gardé hors ligne sert tel quel, sinon le natif le télécharge sans passer par le JS.
@@ -306,12 +358,16 @@ export class Player extends EventTarget {
     }
   }
 
+  release(value) {
+    if (value?.url && !value.direct) URL.revokeObjectURL(value.url);
+  }
+
   releaseFar() {
     const keep = new Set(this.queue.slice(Math.max(0, this.index - 1), this.index + this.ahead + 1).map((t) => t.id));
     for (let i = 1; i <= this.ahead; i++) { const track = this.trackAt(this.index + i); if (track) keep.add(track.id); }
     for (const [id, job] of this.blobs) {
       if (keep.has(id)) continue;
-      job.then((value) => value?.url && URL.revokeObjectURL(value.url)).catch(() => {});
+      job.then((value) => this.release(value)).catch(() => {});
       this.blobs.delete(id);
     }
   }
@@ -320,6 +376,8 @@ export class Player extends EventTarget {
     const track = this.queue[index];
     if (!track) return;
     const token = ++this.loadToken;
+    if (this.restored && index !== this.index) this.startAt = 0;
+    this.restored = false;
     this.index = index;
     this.emit('track', { track, status: 'loading' });
     this.updateMetadata(track);
@@ -337,10 +395,14 @@ export class Player extends EventTarget {
         this.audio.playbackRate = this.fx.rate;
         this.audio.preservesPitch = this.fx.preservePitch;
         this.syncRepeat();
-        const position = this.startAt;
+        const position = this.startAt || resumeSeconds(track);
         this.startAt = 0;
         await this.audio.open(this.nativeItem(track, audio.id), { autoplay: true, position });
       } else {
+        this.spinning++;
+        this.direct = audio.direct === true;
+        if (this.direct) this.audio = this.plainAudio;
+        else if (this.audio === this.plainAudio && !document.hidden) this.audio = this.fxAudio;
         for (const element of [this.fxAudio, this.plainAudio]) if (element !== this.audio) element.pause();
         this.audio.src = audio.url;
         engineStatus.update({ source: audio.note });
@@ -349,7 +411,8 @@ export class Player extends EventTarget {
         this.audio.webkitPreservesPitch = this.fx.preservePitch;
         this.wake();
         await this.audio.play();
-        if (this.startAt > 0) this.audio.currentTime = this.startAt;
+        const position = this.startAt || resumeSeconds(track);
+        if (position > 0) this.audio.currentTime = position;
         this.startAt = 0;
       }
       this.emit('track', { track, status: 'playing', match: audio.match });
@@ -374,7 +437,8 @@ export class Player extends EventTarget {
     const jobs = [];
     for (let i = 1; i <= this.ahead; i++) {
       const track = this.trackAt(index + i);
-      if (!track) break;
+      // Un épisode pèse des dizaines de Mo : il n'est chargé que lorsqu'on y arrive.
+      if (!track || isEpisode(track)) break;
       jobs.push(this.fetchAudio(track).then((audio) => (audio ? { track, audio } : null)).catch((error) => {
         console.warn('Préchargement impossible', error);
         return null;
@@ -390,7 +454,7 @@ export class Player extends EventTarget {
     const targets = [this.trackAt(index - 1)];
     for (let i = this.ahead + 1; i <= RESOLVE_AHEAD; i++) targets.push(this.trackAt(index + i));
     for (const track of targets) {
-      if (!track || token !== this.loadToken) continue;
+      if (!track || isEpisode(track) || token !== this.loadToken) continue;
       await resolveTrack(track).catch((error) => console.warn('Recherche anticipée impossible', error));
     }
   }
@@ -438,10 +502,43 @@ export class Player extends EventTarget {
   }
 
   toggle() {
+    if (this.restored) return this.ensureGraph().then(() => this.load(this.index));
     if (!this.audio.src) return;
-    if (!this.audio.paused) return this.audio.pause();
+    if (!this.audio.paused) return this.spinDown();
     this.wake();
+    if (this.turntable) this.spin(SLOWEST_RATE, this.fx.rate, SPIN_UP_MS);
     this.audio.play().catch((error) => console.warn('Lecture impossible', error));
+  }
+
+  // Comme au bureau, la platine accompagne l'effet vinyle ; sur iPhone, c'est le lecteur natif qui la joue.
+  get turntable() { return !this.native && !this.direct && this.fx.vinyl > 0; }
+
+  spinDown() {
+    if (!this.turntable) return this.audio.pause();
+    const { audio } = this;
+    return this.spin(this.fx.rate, SLOWEST_RATE, BRAKE_MS, () => audio.pause());
+  }
+
+  spin(from, to, duration, done) {
+    const { audio } = this;
+    const turn = ++this.spinning;
+    const startedAt = performance.now();
+    const pitch = (keep) => { audio.preservesPitch = keep; audio.webkitPreservesPitch = keep; };
+    pitch(false);
+    const step = () => {
+      const ratio = Math.min(1, (performance.now() - startedAt) / duration);
+      const stopped = turn !== this.spinning;
+      if (!stopped && ratio < 1) {
+        audio.playbackRate = Math.max(SLOWEST_RATE, from + (to - from) * ratio);
+        setTimeout(step, SPIN_STEP_MS);
+        return;
+      }
+      if (!stopped) done?.();
+      if (stopped && this.audio === audio && !audio.paused) return;
+      audio.playbackRate = this.fx.rate;
+      pitch(this.fx.preservePitch);
+    };
+    step();
   }
 
   // Après le choix d'une version proposée : on oublie l'échec et on joue ce titre.
@@ -457,22 +554,28 @@ export class Player extends EventTarget {
     const job = this.blobs.get(track.id);
     if (!job) return;
     this.blobs.delete(track.id);
-    job.then((value) => value?.url && URL.revokeObjectURL(value.url)).catch(() => {});
+    job.then((value) => this.release(value)).catch(() => {});
     if (this.index >= 0) this.prefetchAround(this.index);
   }
 
   next() { return this.skip(this.index + 1, 1); }
 
   previous() {
-    if (this.audio.currentTime > RESTART_AFTER_S) this.audio.currentTime = 0;
+    if (!this.restored && this.audio.currentTime > RESTART_AFTER_S) this.audio.currentTime = 0;
     else return this.skip(this.index - 1, -1);
   }
 
   jumpTo(position) { return this.load(position); }
 
   seek(seconds) {
+    if (this.restored) {
+      if (Number.isFinite(seconds)) this.startAt = Math.max(0, Math.min(seconds, (this.current?.durationMs ?? 0) / 1000));
+      return this.emit('state');
+    }
     if (Number.isFinite(seconds)) this.audio.currentTime = Math.max(0, Math.min(seconds, this.audio.duration || 0));
   }
+
+  get position() { return this.restored ? this.startAt : this.audio.currentTime || 0; }
 
   get current() { return this.queue[this.index] ?? null; }
   get upcoming() { return this.queue.slice(this.index + 1); }

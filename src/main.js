@@ -6,12 +6,13 @@ import './styles/features.css';
 import './styles/boot.css';
 import { Preferences } from '@capacitor/preferences';
 import { h, icon, cover, toast, formatTime } from './ui.js';
-import { spotifyAuth, likedStates, setLiked } from './lib/spotify.js';
+import { spotifyAuth, likedStates, setLiked, pluginRequest, onResponse } from './lib/spotify.js';
 import { importSessions as importPastedSessions } from './lib/session-import.js';
 import { openErrorDetail } from './views/errors.js';
 import { sbmAuth, matchSuggestions, chooseMatch } from './lib/sbm.js';
 import { Player } from './lib/player.js';
 import { sanitizeSettings, presetSettings } from './lib/fx.js';
+import { OutputEq } from './lib/output-eq.js';
 import { AccountSync } from './lib/sync.js';
 import { startPresence } from './lib/presence.js';
 import { loadTheme, loadStage, initCoverTheme } from './lib/theme.js';
@@ -41,6 +42,13 @@ import { openJam } from './views/jam.js';
 import { saveButton, refreshSaveButtons } from './views/save.js';
 import { mountNativeTabBar, selectNativeTab } from './lib/native-tabbar.js';
 import { initWatch } from './lib/watch.js';
+import { initSmart } from './lib/smart.js';
+import { initPodcasts, isEpisode } from './lib/podcasts.js';
+import { Plugins } from './lib/plugins.js';
+import { createPlayback } from './lib/plugin-playback.js';
+import { createPluginShell } from './views/plugin-shell.js';
+import { renderPlugins } from './views/plugins.js';
+import { renderShow, renderEpisodes } from './views/podcasts.js';
 
 const FX_KEY = 'fx.settings.v2';
 const SYNC_KEY = 'sync.enabled';
@@ -134,6 +142,7 @@ const sync = new AccountSync({
 
 document.addEventListener('visibilitychange', () => { if (document.hidden) sync.flush(); });
 startPresence({ sync, player, connect });
+sync.addEventListener('devices', ({ detail }) => connect.followPeers(detail));
 
 function setSyncEnabled(enabled) {
   sync.setEnabled(enabled);
@@ -155,6 +164,7 @@ function updateSettings(next, { fromRemote = false } = {}) {
     Preferences.set({ key: FX_KEY, value: JSON.stringify(state.fx) }).catch((error) => console.warn('Effets non sauvegardés', error));
   }, SAVE_DELAY_MS);
   if (!fromRemote) sync.changed();
+  outputEq.settingsChanged();
 }
 
 // Tant que le graphe audio n'existe pas, on ne sait pas encore si l'AudioWorklet se chargera : on suppose que oui.
@@ -167,12 +177,15 @@ const fxBindings = {
   },
   hasColor: () => (player.graph ? player.hasColor : true),
 };
+const outputEq = new OutputEq({ getSettings: fxBindings.getSettings, applySettings: fxBindings.setSettings });
+fxBindings.outputEq = outputEq;
 const fxView = createFxView(fxBindings);
 const fxQuick = createFxQuick(fxBindings);
 
 function renderFxTab(container) {
   const badge = syncBadge(sync, { onOpen: () => ctx.openSettings() });
-  container.append(pageHeader('Effets', { aside: badge.node }), fxView.el);
+  const plugged = h('button', { type: 'button', class: 'chip fx-plugins', onclick: () => pushPage(renderPlugins) }, icon('mixer', 18), 'Plugins');
+  container.append(pageHeader('Effets', { aside: badge.node }), h('div', { class: 'fx-plugins-row' }, plugged), fxView.el);
   fxView.refresh();
 }
 
@@ -185,6 +198,7 @@ const tabbar = h('nav', { class: 'tabbar', 'aria-label': 'Navigation' });
 function makePage(render, ...args) {
   const el = h('div', { class: 'page' });
   const cleanup = render(el, ctx, ...args);
+  if (render === renderCollection) pluginShell.pageShown({ name: args[0].kind, id: args[0].id ?? null }, el);
   return { el, cleanup: typeof cleanup === 'function' ? cleanup : null };
 }
 
@@ -346,10 +360,17 @@ function push(render, ...args) {
   pushPage(render, ...args);
 }
 
+// Page ouverte par-dessus l'onglet en cours, Effets compris.
+function pushHere(render, ...args) {
+  if (nowPlaying.isOpen()) nowPlaying.close();
+  pushPage(render, ...args);
+}
+
 function open(target) {
   if (nowPlaying.isOpen()) nowPlaying.close();
   if (activeTab === 'fx') selectTab('home');
-  pushPage(renderCollection, target);
+  const render = { show: renderShow, episodes: renderEpisodes }[target.kind] ?? renderCollection;
+  pushPage(render, target);
 }
 
 // Menu du compte, comme la photo de profil du bureau.
@@ -361,6 +382,7 @@ function accountMenu() {
     { label: 'Rewind Machine', icon: 'clock', run: () => push(renderRewind) },
     { label: 'Contenu récent', icon: 'queue', run: () => push(renderRecent) },
     { label: 'Jam', icon: 'headphones', run: () => openJam(ctx) },
+    { label: 'Plugins', icon: 'mixer', run: () => pushPage(renderPlugins) },
     { label: 'Préférences', icon: 'sliders', run: () => pushPage(renderSettings) },
     { label: 'Déconnexion', icon: 'logout', run: () => logoutSpotify() },
   ]);
@@ -395,14 +417,22 @@ const ctx = {
   setFx: (partial) => fxBindings.setSettings({ ...state.fx, ...partial }),
 };
 
+const pluginShell = createPluginShell({ push: pushHere, back: () => popPage(), openTarget: open, selectTab: (id) => { if (activeTab !== id) selectTab(id); } });
+const plugins = new Plugins({
+  playback: createPlayback({ player, connect, play }),
+  spotify: { request: pluginRequest, onResponse },
+  shell: pluginShell,
+  toast,
+});
+Object.assign(ctx, { plugins, pluginShell, pushHere });
+
 const mini = buildMini();
 const LAST_KEY = 'spotirust.last';
 const LAST_WINDOW = 50;
 const LAST_SAVE_MS = 5000;
-let pendingResume = null;
 let lastSavedAt = 0;
 
-function saveLast(position = player.audio?.currentTime ?? 0) {
+function saveLast(position = player.position) {
   const { queue, index } = player;
   if (!queue[index]) return;
   const from = Math.max(0, index - LAST_WINDOW);
@@ -412,7 +442,7 @@ function saveLast(position = player.audio?.currentTime ?? 0) {
 
 // Après une relance, le dernier titre réapparaît en pause : un appui le reprend là où il s'était arrêté.
 async function offerResume() {
-  if (player.current || connect.remote) return;
+  if (player.current) return;
   const last = await loadSaved(LAST_KEY);
   const track = last?.queue?.[last.index];
   if (!track) return;
@@ -422,26 +452,21 @@ async function offerResume() {
     player.adoptNative(last.queue, last.index, last.source);
     return;
   }
-  pendingResume = last;
-  showMiniTrack(track);
-  mini.progress.style.transform = `scaleX(${track.durationMs ? Math.min(1, last.position / (track.durationMs / 1000)) : 0})`;
-}
-
-async function resumeLast() {
-  const last = pendingResume;
-  pendingResume = null;
-  player.startAt = last.position > 1 ? last.position : 0;
-  await play(last.queue, last.index, last.source);
+  // Un autre appareil joue peut-être déjà : on le sait avant d'afficher l'ancien titre.
+  await connect.check();
+  if (player.current) return;
+  state.source = last.source;
+  player.restore(last.queue, last.index, last.source, last.position);
 }
 function buildMini() {
   const art = h('div', { class: 'mini-cover' });
   const title = h('span', { class: 'mini-title' });
   const artist = h('span', { class: 'mini-sub' });
   const like = saveButton(ctx, () => connect.nowTrack, { className: 'mini-like', size: 22 });
-  const toggle = h('button', { class: 'icon-btn', 'aria-label': 'Lecture', onclick: (e) => { e.stopPropagation(); if (pendingResume) return resumeLast(); runCommand(() => connect.toggle()); } }, icon('play', 24));
+  const toggle = h('button', { class: 'icon-btn', 'aria-label': 'Lecture', onclick: (e) => { e.stopPropagation(); runCommand(() => connect.toggle()); } }, icon('play', 24));
   const progress = h('div', { class: 'mini-progress' });
-  const el = h('div', { class: 'mini', hidden: true, role: 'button', 'aria-label': 'Ouvrir le lecteur', onclick: () => { if (pendingResume) resumeLast(); nowPlaying.open(); } },
-    art, h('span', { class: 'mini-text' }, title, artist), like, toggle, progress);
+  const el = h('div', { class: 'mini', hidden: true, role: 'button', 'aria-label': 'Ouvrir le lecteur', onclick: () => nowPlaying.open() },
+    h('div', { class: 'mini-now' }, art, h('span', { class: 'mini-text' }, title, artist)), like, toggle, progress);
   return { el, art, title, artist, like, toggle, progress };
 }
 
@@ -470,7 +495,7 @@ function showMiniTrack(track) {
   mini.artist.textContent = track.artists.join(', ');
   if (mini.art.dataset.id !== track.id) {
     mini.art.dataset.id = track.id;
-    mini.art.replaceChildren(cover(track.cover, { size: 42 }));
+    mini.art.replaceChildren(cover(track.cover, { size: 42, className: 'now-cover' }));
     refreshLikeButtons();
     likedStates([track]).then((states) => { rememberLikes(states); refreshLikeButtons(); }, (error) => console.warn('État du like indisponible', error));
   }
@@ -480,12 +505,14 @@ window.addEventListener('spotirust:error-detail', ({ detail }) => openErrorDetai
 
 player.addEventListener('track', ({ detail }) => {
   const { track, status } = detail;
-  pendingResume = null;
-  showMiniTrack(track);
+  if (!(status === 'ready' && connect.remote)) showMiniTrack(track);
   if (status === 'playing') saveLast(0);
   mini.el.classList.toggle('is-loading', status === 'loading');
   markCurrent();
-  if (status === 'missing') offerVersions(track);
+  if (status === 'missing') {
+    if (isEpisode(track)) toast(`Introuvable hors de Spotify : ${track.name}`, 'error');
+    else offerVersions(track);
+  }
   if (status === 'error') toast(detail.error, 'error');
 });
 
@@ -517,13 +544,14 @@ async function offerVersions(track) {
 
 player.addEventListener('state', () => {
   const { audio } = player;
+  if (connect.remote && player.restored) return;
   // Appelé ~4 fois par seconde : l'icône n'est refaite que si l'état change.
   if (mini.toggle.dataset.paused !== String(audio.paused)) {
     mini.toggle.dataset.paused = String(audio.paused);
     mini.toggle.replaceChildren(icon(audio.paused ? 'play' : 'pause', 24));
     mini.toggle.setAttribute('aria-label', audio.paused ? 'Lecture' : 'Pause');
   }
-  mini.progress.style.transform = `scaleX(${audio.duration ? audio.currentTime / audio.duration : 0})`;
+  mini.progress.style.transform = `scaleX(${connect.duration() ? Math.min(1, connect.position() / connect.duration()) : 0})`;
   const now = Date.now();
   if (audio.currentTime > 0 && now - lastSavedAt > LAST_SAVE_MS) {
     lastSavedAt = now;
@@ -565,6 +593,9 @@ function startShell() {
   mountNativeTabBar(TABS, 'home', selectTab);
   pushWatch = initWatch({ connect, player, isLiked, toggleLike, lockToken, play });
   connect.start();
+  initSmart();
+  pluginShell.mount();
+  plugins.start().catch((error) => console.error('Plugins indisponibles', error));
 }
 
 async function boot() {
@@ -620,10 +651,12 @@ async function start() {
   const [fx] = await Promise.all([loadSaved(FX_KEY), loadTheme(), loadStage()]);
   state.fx = sanitizeSettings(fx);
   player.setSettings(state.fx);
+  outputEq.start().catch((error) => console.warn('Égaliseur par sortie indisponible', error));
   initCoverTheme(player, connect);
   initSleepTimer(player);
   initSmartShuffle(player).catch((error) => console.warn('Aléatoire intelligent indisponible', error));
   trackListening(player);
+  initPodcasts(player);
   initListenbrainz(player).catch((error) => console.warn('ListenBrainz indisponible', error));
   await refreshConnections();
   await boot();

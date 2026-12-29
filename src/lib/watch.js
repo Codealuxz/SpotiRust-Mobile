@@ -54,7 +54,7 @@ export function initWatch({ connect, player, isLiked, toggleLike, lockToken, pla
     if (connect.remote) await connect.takeOver();
     const start = player.index;
     if (start < 0 || !player.current) return { error: 'Aucun titre à envoyer' };
-    const position = player.audio.currentTime || 0;
+    const position = player.position;
     if (!player.audio.paused) player.toggle();
     sentToWatch = player.queue.slice(start, start + WATCH_QUEUE);
     const [first, ...rest] = sentToWatch;

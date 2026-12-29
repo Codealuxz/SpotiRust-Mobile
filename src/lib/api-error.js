@@ -6,6 +6,9 @@ const history = [];
 
 // Du plus précis au plus général : le premier préfixe qui colle donne le nom de l'action.
 const SPOTIFY_ACTIONS = [
+  ['/me/episodes', 'épisodes enregistrés'],
+  ['/me/shows', 'émissions suivies'],
+  ['/shows', 'émission'],
   ['/me/player/devices', 'liste des appareils'],
   ['/me/player/recently-played', 'écoutes récentes'],
   ['/me/player/queue', 'file d’attente'],

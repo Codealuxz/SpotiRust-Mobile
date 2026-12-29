@@ -29,7 +29,7 @@ public class AudioRoutePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static func describe() -> [String: Any] {
         let output = AVAudioSession.sharedInstance().currentRoute.outputs.first
-        return ["name": output?.portName ?? "", "kind": kind(of: output?.portType)]
+        return ["name": output?.portName ?? "", "kind": kind(of: output?.portType), "uid": output?.uid ?? ""]
     }
 
     private static func kind(of port: AVAudioSession.Port?) -> String {

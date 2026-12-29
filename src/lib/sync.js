@@ -2,15 +2,16 @@ import { SYNC_ENDPOINT } from './config.js';
 import { SHARED_KEYS } from './fx.js';
 import { spotifyAuth } from './spotify.js';
 import { crossfade } from './crossfade.js';
+import { mix } from './mix.js';
 
 // Même protocole que la synchro de compte de SpotiRust bureau (account-sync.js) : réglages de lecture
 // partagés entre tous les appareils d'un même compte Spotify. L'égaliseur, le mono et la balance restent locaux.
 const SEND_DELAY_MS = 600;
 const RETRY_MIN_MS = 5000;
 const RETRY_MAX_MS = 120000;
-// Champs du bureau que le mobile ne gère pas encore (Mix, aléatoire) : renvoyés tels que reçus pour ne pas les écraser.
-// Le fondu enchaîné, lui, est appliqué (crossfade.js).
-const DEFAULT_EXTRAS = { mix: false, mixFade: 'auto', crossfade: false, crossfadeLength: '1.5', smart: false, shuffle: [] };
+// Champs du bureau que le mobile ne gère pas encore (aléatoire) : renvoyés tels que reçus pour ne pas les écraser.
+// Le fondu enchaîné et le Mix, eux, sont appliqués (crossfade.js, mix.js).
+const DEFAULT_EXTRAS = { smart: false, shuffle: [] };
 
 export const SYNC_STATUS = {
   off: 'off',
@@ -43,7 +44,7 @@ export class AccountSync extends EventTarget {
     // Autres appareils SpotiRust du compte (ordinateurs, autres iPhone) et ce qu'ils jouent.
     this.deviceId = null;
     this.devices = [];
-    crossfade.addEventListener('change', ({ detail }) => { if (!detail.fromRemote) this.changed(); });
+    for (const prefs of [crossfade, mix]) prefs.addEventListener('change', ({ detail }) => { if (!detail.fromRemote) this.changed(); });
   }
 
   setDevices(list, serverNow) {
@@ -178,6 +179,7 @@ export class AccountSync extends EventTarget {
     const before = JSON.stringify(this.snapshot());
     this.keepExtras(prefs);
     crossfade.applyRemote(prefs);
+    mix.applyRemote(prefs);
     const fx = Object.fromEntries(SHARED_KEYS.filter((key) => key in this.remoteFx).map((key) => [key, this.remoteFx[key]]));
     this.applyRemote(fx);
     this.lastShared = JSON.stringify(this.snapshot());
@@ -187,7 +189,7 @@ export class AccountSync extends EventTarget {
   // Les clés inconnues (ajoutées par une version plus récente du bureau) repartent telles quelles.
   snapshot() {
     const settings = this.getSettings();
-    return { ...this.extras, ...crossfade.extras(), fx: { ...this.remoteFx, ...Object.fromEntries(SHARED_KEYS.map((key) => [key, settings[key]])) } };
+    return { ...this.extras, ...crossfade.extras(), ...mix.extras(), fx: { ...this.remoteFx, ...Object.fromEntries(SHARED_KEYS.map((key) => [key, settings[key]])) } };
   }
 
   changed() {

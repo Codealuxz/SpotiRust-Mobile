@@ -279,7 +279,37 @@ button.dev-row:active .dev-icon .logo-gear { transform: rotate(45deg); }
 .np-stage .np-play { width: 56px; height: 56px; }
 .np-stage .np-device-row, .np-stage .np-remote, .np-stage .np-fx { display: none; }
 .np-stage .np-pane-lyrics { padding-left: 8px; padding-right: 28px; animation: fade-up 400ms var(--ease) both; }
+.np-stage .np-meta { position: relative; }
+.np-ghost { position: absolute; pointer-events: none; }
+.np-title, .np-artists { transform-origin: 0 50%; }
+/* Couché, un titre sans paroles change de disposition : le message n'aurait que le temps de clignoter. */
+.np-stage .np-lyrics-body .np-empty { visibility: hidden; }
+/* Pendant le passage d'une disposition à l'autre, la pochette dépasse de sa colonne. */
+.np-morphing .np-pane-now { overflow: visible; z-index: 1; }
 .np-stage .np-lines { padding: 30vh 0 50vh; }
 :root .np-stage .np-line { font-size: calc(34px * var(--stage-text, 1)); }
 .np-stage .np-plain { font-size: 26px; }
+/* Couché sans paroles : la pochette prend toute la hauteur, titre et commandes passent à sa droite. */
+.np-stage:not(.np-has-lyrics) .np-track { max-width: none; }
+.np-stage:not(.np-has-lyrics) .np-pane-now {
+  --side: min(calc(100dvh - 28px - max(env(safe-area-inset-bottom), 10px)), 50vw);
+  display: grid; grid-template: 1fr auto auto auto auto 1fr / var(--side) minmax(0, 460px); column-gap: clamp(24px, 5vw, 56px); justify-content: center; align-items: center;
+}
+.np-stage:not(.np-has-lyrics) .np-swipe { display: contents; }
+.np-stage:not(.np-has-lyrics) .np-art-slide { grid-area: 1 / 1 / -1 / 2; touch-action: pan-y; }
+.np-stage:not(.np-has-lyrics) .np-art { width: var(--side); margin: 0; border-radius: 18px; }
+.np-stage:not(.np-has-lyrics) .np-meta { grid-area: 2 / 2; touch-action: pan-y; }
+.np-stage:not(.np-has-lyrics) .np-progress { grid-area: 3 / 2; margin-top: 10px; }
+.np-stage:not(.np-has-lyrics) .np-transport { grid-area: 4 / 2; margin: 10px 0 0; }
+.np-stage:not(.np-has-lyrics) .np-device-row { display: flex; grid-area: 5 / 2; }
+.np-stage:not(.np-has-lyrics) .np-title { display: -webkit-box; font-size: 24px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.np-stage:not(.np-has-lyrics) .np-stage-close { right: max(env(safe-area-inset-right), 8px); left: auto; }
+.np-stage:not(.np-has-lyrics) .np-artists { font-size: 16px; }
+.np-stage:not(.np-has-lyrics) .np-play { width: 64px; height: 64px; }
 @media (prefers-reduced-motion: reduce) { .np-stage .np-stage-close, .np-stage .np-pane-lyrics { animation: none; } }
+
+/* Prochain enchaînement du Mix */
+.np-mix { display: flex; align-items: center; gap: 12px; margin: 14px 0 0; padding: 12px 14px; border-radius: 14px; background: var(--raised); animation: fade-up 300ms var(--ease) both; }
+.np-mix .icon { flex: none; color: var(--accent); }
+.np-mix-text { display: flex; flex-direction: column; min-width: 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.np-mix-text span { color: var(--muted); font-size: 13px; }

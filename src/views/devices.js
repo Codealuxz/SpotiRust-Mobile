@@ -91,7 +91,7 @@ function createOutputBlock() {
   }
 
   async function start() {
-    if (!audioRoute.supported) return;
+    if (!audioRoute.selectable) return;
     try {
       paint(await audioRoute.current());
       listener = await audioRoute.onChange(paint);
@@ -265,7 +265,7 @@ export function openDevicesSheet({ connect, player, sync }) {
 
 // Mini-lecteur pendant une lecture distante : titre de l'autre appareil, « Lecture sur … » et commandes routées vers lui.
 export function bindMiniRemote({ mini, connect, player, onTrack }) {
-  const deviceLine = h('span', { class: 'mini-device' }, icon('speaker', 12), h('span'));
+  const deviceLine = h('span', { class: 'mini-device', hidden: true }, icon('speaker', 12), h('span'));
   mini.artist.after(deviceLine);
   let progressTimer = 0;
   let shownRemote = false;
@@ -273,7 +273,7 @@ export function bindMiniRemote({ mini, connect, player, onTrack }) {
   function paintCover(track) {
     if (mini.art.dataset.id === track.id) return;
     mini.art.dataset.id = track.id;
-    mini.art.replaceChildren(cover(track.cover, { size: 42 }));
+    mini.art.replaceChildren(cover(track.cover, { size: 42, className: 'now-cover' }));
     onTrack(track);
   }
 

@@ -1,7 +1,7 @@
 import {
-  RANGES, GAIN, EQ_PRESETS, PRESETS, BAND_COUNTS, NORMALIZE_LEVELS, neutralSettings, neutralEffects, curveGains, presetSettings, mixSettings,
+  RANGES, GAIN, EQ_PRESETS, PRESETS, BAND_COUNTS, NORMALIZE_LEVELS, QUALITY_LEVELS, neutralSettings, neutralEffects, curveGains, presetSettings, mixSettings,
   matchesPreset, activeGains, bandFrequencies, withCurve, describe, generateMix, listMixes, canSaveMix, saveMix, overwriteMix, removeMix,
-  listEqPresets, canSaveEqPreset, saveEqPreset, removeEqPreset,
+  listEqPresets, canSaveEqPreset, saveEqPreset, removeEqPreset, setComparing,
 } from '../lib/fx.js';
 import { h, icon, toast, actionSheet } from '../ui.js';
 import { engineStatus } from '../lib/fx-chain.js';
@@ -380,7 +380,38 @@ function confirmRemoval(name, what, onConfirm) {
   actionSheet(`Supprimer « ${name} » ?`, [{ icon: 'trash', label: `Supprimer ${what}`, run: onConfirm }]);
 }
 
-function equalizerSection(store, availableKey) {
+// La courbe suit la sortie en cours : on règle chaque casque ou enceinte pendant qu'il joue.
+function outputEqBlock(outputEq, available) {
+  const knob = h('span', { class: 'switch' });
+  const hint = h('span', { class: 'fx-hint' });
+  const toggle = h('button', {
+    type: 'button', class: 'fx-switch-row pressable', role: 'switch',
+    onclick: () => outputEq.setEnabled(!outputEq.enabled),
+  }, h('span', { class: 'fx-switch-text' }, h('span', { class: 'fx-label' }, 'Une courbe par sortie'), hint), knob);
+  const list = h('div', { class: 'fx-chips', role: 'group', 'aria-label': 'Sorties réglées' });
+  const node = h('div', { class: 'fx-output-eq', hidden: !outputEq.supported }, toggle, list);
+  function render() {
+    const { enabled, current } = outputEq;
+    knob.classList.toggle('is-on', enabled);
+    toggle.setAttribute('aria-checked', String(enabled));
+    toggle.disabled = !available();
+    hint.textContent = enabled && current
+      ? `Tu règles « ${current.name} ». Sa courbe reviendra toute seule.`
+      : 'Casque, enceinte, voiture : chaque sortie retrouve sa propre courbe.';
+    const outputs = enabled ? outputEq.outputs : [];
+    list.hidden = outputs.length === 0;
+    list.replaceChildren(...outputs.map(({ uid, name, current: active }) => h('span', { class: 'fx-chip-item' },
+      h('span', { class: `chip fx-output-name${active ? ' is-on' : ''}` }, name),
+      active ? null : h('button', {
+        type: 'button', class: 'fx-chip-remove', 'aria-label': `Oublier la courbe de ${name}`,
+        onclick: () => confirmRemoval(name, 'la courbe de cette sortie', () => outputEq.forget(uid)),
+      }, icon('close', 12)))));
+  }
+  outputEq.addEventListener('change', render);
+  return { node, sync: render };
+}
+
+function equalizerSection(store, availableKey, outputEq) {
   const available = () => availableKey('eq');
   const flag = blockedFlag(available);
   const thumb = h('span', { class: 'fx-segmented-thumb' });
@@ -443,7 +474,8 @@ function equalizerSection(store, availableKey) {
 
   let shownCount = null;
   let bands = [];
-  store.controls.push(flag, presets, {
+  const perOutput = outputEqBlock(outputEq, available);
+  store.controls.push(flag, presets, perOutput, {
     sync(settings) {
       if (settings.bandCount !== shownCount) {
         shownCount = settings.bandCount;
@@ -476,7 +508,58 @@ function equalizerSection(store, availableKey) {
     h('span', { class: 'fx-subhead' }, 'Mes courbes'),
     mine,
     form.node,
+    perOutput.node,
   ], { flag: flag.node, className: 'fx-equalizer' });
+}
+
+// Le temps d'un appui, le moteur reçoit le son sans la qualité ; le réglage, lui, ne bouge pas.
+function compareButton(store, available) {
+  const label = h('span', {}, 'Maintenir pour comparer');
+  const node = h('button', { type: 'button', class: 'btn btn-ghost fx-compare', 'aria-pressed': 'false' }, icon('headphones', 18), label);
+  let held = false;
+  const compare = (on) => {
+    if (held === on || (on && node.disabled)) return;
+    held = on;
+    setComparing(on);
+    store.replace(store.current());
+    node.setAttribute('aria-pressed', String(on));
+    label.textContent = on ? 'Son d’origine' : 'Maintenir pour comparer';
+  };
+  const hold = () => compare(true);
+  const release = () => compare(false);
+  node.addEventListener('pointerdown', (event) => {
+    if (event.button > 0) return;
+    node.setPointerCapture(event.pointerId);
+    hold();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) node.addEventListener(type, release);
+  node.addEventListener('keydown', (event) => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!event.repeat) hold();
+  });
+  node.addEventListener('keyup', release);
+  node.addEventListener('contextmenu', (event) => event.preventDefault());
+  return {
+    node,
+    sync(settings) { node.disabled = !available() || settings.quality === 'normal'; },
+  };
+}
+
+function qualitySection(store, availableKey) {
+  const available = () => availableKey('quality');
+  const flag = blockedFlag(available);
+  const compare = compareButton(store, available);
+  const levels = chipGroup('Qualité du son', QUALITY_LEVELS, {
+    onPick: (level) => store.commit({ quality: level.id }),
+    isOn: (level, settings) => settings.quality === level.id,
+    available,
+  });
+  store.controls.push(flag, levels, compare);
+  return section('Qualité du son', [levels.node, compare.node], {
+    flag: flag.node, iconName: 'sparkle',
+    hint: 'Rouvre les aigus, dégage le bas-médium et ravive les harmoniques, à volume égal. C’est un embellissement, pas du lossless : ce que la compression a supprimé ne revient pas.',
+  });
 }
 
 function listeningSection(store, availableKey) {
@@ -611,7 +694,7 @@ function mixSections(store) {
 
 const MODE_NAMES = { idle: 'pas encore lancé', starting: 'démarrage', engine: 'moteur complet', native: 'repli natif', none: 'aucun traitement' };
 const MODE_TEXT = {
-  native: 'Moteur simplifié : punch, lo-fi, vinyle et normalisation indisponibles, le reste marche.',
+  native: 'Moteur simplifié : punch, lo-fi, vinyle, normalisation et qualité du son indisponibles, le reste marche.',
   none: 'Effets indisponibles : seule la vitesse agit.',
 };
 
@@ -642,7 +725,7 @@ function engineIndicator() {
   };
 }
 
-export function createFxView({ getSettings, setSettings }) {
+export function createFxView({ getSettings, setSettings, outputEq }) {
   const store = createStore({ getSettings, setSettings });
   const available = (key) => engineStatus.supports(key);
   const indicator = engineIndicator();
@@ -661,7 +744,8 @@ export function createFxView({ getSettings, setSettings }) {
 
   const sections = [
     speedSection(store),
-    equalizerSection(store, available),
+    qualitySection(store, available),
+    equalizerSection(store, available, outputEq),
     ...MODULES.map((module) => effectCard(module, store, available)),
     listeningSection(store, available),
     h('h2', { class: 'fx-group-title' }, 'Mix'),

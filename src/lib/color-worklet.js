@@ -33,6 +33,23 @@ const PUNCH_SQUEEZE = 0.3;
 const PUNCH_GAIN_S = 0.002;
 const PUNCH_FLOOR = 1e-4;
 
+// Qualité du son : aigus rouverts, bas-médium dégagé, harmoniques, puis retour à la sonie d'entrée.
+const AIR_HZ = 11000;
+const AIR_MAX_DB = 4;
+const DEBOUE_HZ = 320;
+const DEBOUE_QUALITY = 0.7;
+const DEBOUE_MAX_DB = -2;
+const EXCITER_CROSSOVER_HZ = 6000;
+const EXCITER_DRIVE = 3;
+const EXCITER_MAX_MIX = 0.3;
+const MATCH_S = 0.5;
+const MATCH_SHELF_HZ = 1500;
+const MATCH_SHELF_DB = 4;
+const MATCH_FLOOR = 1e-9;
+const MATCH_BLOCK_RATE = 0.01;
+const MATCH_MIN = 0.5;
+const MATCH_MAX = 1.5;
+
 const LOFI_BITS_CLEAN = 16;
 const LOFI_BITS_CRUSHED = 4;
 const LOFI_HOLD_MAX = 12;
@@ -446,6 +463,107 @@ class Punch {
   }
 }
 
+// Énergie d'un signal pondérée comme l'oreille.
+class Loudness {
+  constructor(rate) {
+    this.shelf = new Biquad();
+    this.shelf.tune(SHAPE.highShelf, rate, MATCH_SHELF_HZ, MATCH_SHELF_DB);
+    this.bassCoef = poleFromHz(LEVEL_DETECTOR_HZ, rate);
+    this.powerCoef = poleFromSeconds(MATCH_S, rate);
+    this.bassL = 0;
+    this.bassR = 0;
+    this.power = 0;
+    this.weighted = new Float64Array(2);
+  }
+
+  measure(frame) {
+    const weighted = this.weighted;
+    weighted[0] = frame[0];
+    weighted[1] = frame[1];
+    this.shelf.process(weighted);
+    this.bassL += (weighted[0] - this.bassL) * this.bassCoef;
+    this.bassR += (weighted[1] - this.bassR) * this.bassCoef;
+    const energy = (weighted[0] - this.bassL) ** 2 + (weighted[1] - this.bassR) ** 2;
+    this.power += (energy - this.power) * this.powerCoef;
+  }
+
+  clear() {
+    this.shelf.clear();
+    this.bassL = 0;
+    this.bassR = 0;
+    this.power = 0;
+  }
+}
+
+class Enhancer {
+  constructor(rate) {
+    this.rate = rate;
+    this.deboue = new Biquad();
+    this.air = new Biquad();
+    this.exciterCoef = poleFromHz(EXCITER_CROSSOVER_HZ, rate);
+    this.lowL = 0;
+    this.lowR = 0;
+    this.before = new Loudness(rate);
+    this.after = new Loudness(rate);
+    // Gain mesuré à pleine force, gardé quand l'effet est coupé : on compare à volume égal dès son retour.
+    this.matched = 1;
+    this.strength = 0;
+    this.gain = 1;
+  }
+
+  process(frame, amount) {
+    this.before.measure(frame);
+    this.deboue.process(frame);
+    this.air.process(frame);
+    const mix = amount * EXCITER_MAX_MIX;
+    const drive = 1 + amount * EXCITER_DRIVE;
+    this.lowL += this.exciterCoef * (frame[0] - this.lowL);
+    this.lowR += this.exciterCoef * (frame[1] - this.lowR);
+    frame[0] += Math.tanh((frame[0] - this.lowL) * drive) * mix;
+    frame[1] += Math.tanh((frame[1] - this.lowR) * drive) * mix;
+    this.after.measure(frame);
+    frame[0] *= this.gain;
+    frame[1] *= this.gain;
+  }
+
+  update(amount) {
+    if (amount.advance()) {
+      if (amount.value === 0) {
+        this.air.bypass();
+        this.deboue.bypass();
+        this.clear();
+        return;
+      }
+      this.air.tune(SHAPE.highShelf, this.rate, AIR_HZ, amount.value * AIR_MAX_DB);
+      this.deboue.tune(SHAPE.peaking, this.rate, DEBOUE_HZ, amount.value * DEBOUE_MAX_DB, DEBOUE_QUALITY);
+    }
+    if (amount.value === 0) return;
+    if (amount.value !== amount.target) {
+      const share = this.strength === 0 ? 1 : Math.min(1, amount.value / this.strength);
+      this.gain = 1 + (this.matched - 1) * share;
+      return;
+    }
+    if (this.strength !== amount.value) {
+      this.strength = amount.value;
+      this.before.power = 0;
+      this.after.power = 0;
+    } else if (this.before.power > MATCH_FLOOR && this.after.power > MATCH_FLOOR) {
+      const wanted = Math.min(MATCH_MAX, Math.max(MATCH_MIN, Math.sqrt(this.before.power / this.after.power)));
+      this.matched += (wanted - this.matched) * MATCH_BLOCK_RATE;
+    }
+    this.gain = this.matched;
+  }
+
+  clear() {
+    this.air.clear();
+    this.deboue.clear();
+    this.lowL = 0;
+    this.lowR = 0;
+    this.before.clear();
+    this.after.clear();
+  }
+}
+
 class Lofi {
   constructor() {
     this.held = [0, 0];
@@ -613,7 +731,7 @@ class Groove {
 
 const NEUTRAL = {
   bass: 0, reverb: 0, reverbSize: 2.5, echo: 0, echoTime: 0.3, pan8d: 0, pan8dPeriod: 9, lowpass: 0,
-  punch: 0, karaoke: 0, lofi: 0, width: 0, vinyl: 0, speed: 1, normalize: 0, mono: 0, balance: 0, bands: [],
+  punch: 0, karaoke: 0, lofi: 0, width: 0, vinyl: 0, speed: 1, normalize: 0, mono: 0, balance: 0, enhance: 0, bands: [],
 };
 
 class FxProcessor extends AudioWorkletProcessor {
@@ -641,6 +759,8 @@ class FxProcessor extends AudioWorkletProcessor {
     this.echoMix = perFrame(0);
     this.echoDelay = new Smoothed(NEUTRAL.echoTime * rate, DELAY_SMOOTHING_S, rate);
     this.echo = new Echo(rate);
+    this.enhanceAmount = perBlock(0);
+    this.enhancer = new Enhancer(rate);
     this.punchAmount = perBlock(0);
     this.punch = new Punch(rate);
     this.lofiAmount = perBlock(0);
@@ -678,6 +798,7 @@ class FxProcessor extends AudioWorkletProcessor {
     this.bassDb.target = next.bass;
     this.lowpassAmount.target = next.lowpass;
     this.vinylAmount.target = next.vinyl;
+    this.enhanceAmount.target = next.enhance;
     this.punchAmount.target = next.punch;
     this.lofiAmount.target = next.lofi;
     this.karaokeAmount.target = next.karaoke;
@@ -755,6 +876,7 @@ class FxProcessor extends AudioWorkletProcessor {
     this.width.advance();
     this.mono.advance();
     this.balance.advance();
+    this.enhancer.update(this.enhanceAmount);
     if (this.punchAmount.advance() && this.punchAmount.value === 0) this.punch.clear();
     if (this.vinylAmount.advance() && this.vinylAmount.value === 0) this.vinyl.clear();
     this.panDepth.advance();
@@ -777,6 +899,7 @@ class FxProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < this.layoutCount; i++) this.bands[i].process(frame);
     this.bass.process(frame);
     this.lowpass.process(frame);
+    if (this.enhanceAmount.value !== 0) this.enhancer.process(frame, this.enhanceAmount.value);
     if (this.punchAmount.value !== 0) this.punch.process(frame, this.punchAmount.value);
     if (this.lofiAmount.value !== 0) this.lofi.process(frame, this.lofiAmount.value);
     this.panner.process(frame);
@@ -838,6 +961,7 @@ class FxProcessor extends AudioWorkletProcessor {
 
   clear() {
     for (const filter of [...this.bands, this.bass, this.lowpass]) filter.clear();
+    this.enhancer.clear();
     this.echo.clear();
     this.reverb.clear();
     this.limiter.clear();

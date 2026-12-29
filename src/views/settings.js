@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { h, icon, cover, toast, actionSheet, createScale } from '../ui.js';
 import { spotifyAuth, clearSpotifyCache, fetchMe } from '../lib/spotify.js';
 import { sbmAuth } from '../lib/sbm.js';
@@ -8,15 +9,21 @@ import {
   BACKDROPS, BACKDROP_COVER, TEXT_SIZES, DIM_RANGE, readStage, writeStage, resetStage,
 } from '../lib/theme.js';
 import { pageHeader, section } from './common.js';
-import { promptSheet } from './sheet.js';
+import { promptSheet, confirmSheet, menu } from './sheet.js';
 import { openErrorLog } from './errors.js';
 import { importSessions } from '../lib/session-import.js';
 import { HAPTIC_STRENGTHS, MUSIC_DETAILS, MUSIC_DELAY, readHapticPrefs, writeHapticPrefs, previewHaptic } from '../lib/haptics.js';
 import { appleHapticsState, onAppleHaptics } from '../lib/apple-haptics.js';
+import { hdCoversEnabled, setHdCovers } from '../lib/cover-quality.js';
+import { exportSettings, chooseBackup, parseBackup, applyBackup, FX_KEY, CROSSFADE_KEY } from '../lib/settings-backup.js';
+import { mix, MIX_FADES } from '../lib/mix.js';
+import { nativePlayback } from '../lib/native-audio.js';
 import { crossfade, CROSSFADE_RANGE, formatCrossfade } from '../lib/crossfade.js';
 
 const PERCENT = 100;
 const FLASH_MS = 2400;
+// Laisse partir le message de synchro avant de recharger la page.
+const RELOAD_DELAY_MS = 600;
 const PLAN_LABELS = { premium: 'Premium', free: 'Gratuit', open: 'Gratuit' };
 
 const STATUS_TEXTS = {
@@ -208,20 +215,30 @@ function playbackSection() {
   const length = createScale({ value: crossfade.length, ...CROSSFADE_RANGE, label: 'Durée du fondu',
     onChange: (value) => { lengthValue.textContent = formatCrossfade(value); },
     onCommit: (value) => crossfade.set({ length: value }) });
+  const mixToggle = toggleRow('Mix', 'Les titres s’enchaînent comme en soirée : tempo calé quand c’est possible, et une transition différente à chaque fois. Le Mix remplace le fondu.',
+    () => mix.on, () => mix.set({ on: !mix.on }));
+  const mixFade = chipChoice('Durée du Mix', MIX_FADES, (fade) => mix.set({ fade }));
+  const mixBlock = h('div', { class: 'setting-block' }, h('span', { class: 'setting-range-head' }, 'Durée du Mix'), mixFade.node);
   const show = () => {
+    mixToggle.show();
+    mixFade.show(mix.fade);
+    mixBlock.hidden = !mix.on;
     toggle.show();
+    toggle.node.disabled = mix.on;
     length.set(crossfade.length);
-    length.setDisabled(!crossfade.on);
+    length.setDisabled(!crossfade.on || mix.on);
     lengthValue.textContent = formatCrossfade(crossfade.length);
   };
-  crossfade.addEventListener('change', show);
+  for (const prefs of [crossfade, mix]) prefs.addEventListener('change', show);
   show();
   return {
     node: section('Lecture', h('div', { class: 'settings-group' },
+      mixToggle.node,
+      mixBlock,
       toggle.node,
       h('div', { class: 'setting-block' },
         h('div', { class: 'setting-range' }, h('span', { class: 'setting-range-head' }, h('span', {}, 'Durée du fondu'), lengthValue), length.node)))),
-    dispose: () => crossfade.removeEventListener('change', show),
+    dispose: () => { for (const prefs of [crossfade, mix]) prefs.removeEventListener('change', show); },
   };
 }
 
@@ -341,6 +358,63 @@ function storageRow(label, kind, field) {
   return settingRow(label, detail, button);
 }
 
+function coversSection() {
+  const hd = toggleRow('Pochettes en haute résolution', 'Toujours la plus grande image de Spotify, même dans les listes. Plus net, mais plus de données et un défilement un peu plus lourd. Les pages déjà ouvertes changent à leur prochain affichage.',
+    hdCoversEnabled, () => setHdCovers(!hdCoversEnabled()));
+  return section('Pochettes', h('div', { class: 'settings-group' }, hd.node));
+}
+
+const EXPORT_DONE = { share: 'Sauvegarde partagée', download: 'Sauvegarde téléchargée', copy: 'Sauvegarde copiée : colle-la dans une note' };
+
+function backupSection(ctx) {
+  const guarded = (task) => () => task().catch((error) => {
+    console.error(error);
+    toast(error.message, 'error');
+  });
+
+  async function restore(text) {
+    if (!text) return;
+    const { values, labels, savedAt } = parseBackup(text);
+    const when = savedAt ? ` du ${savedAt.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}` : '';
+    const shared = ctx.sync.enabled && (values[FX_KEY] || values[CROSSFADE_KEY]) ? ' La synchro est active : les effets et le fondu partiront aussi vers tes autres appareils.' : '';
+    const confirmed = await confirmSheet({
+      title: 'Remplacer tes réglages ?',
+      message: `Sauvegarde${when} : ${labels.join(', ')}. Tes réglages actuels seront remplacés, puis SpotiRust se rechargera.${shared}`,
+      confirmLabel: 'Remplacer',
+    });
+    if (!confirmed) return;
+    await applyBackup(values);
+    // Sans ce passage par l'app, la synchro remettrait les anciens effets au redémarrage.
+    if (values[FX_KEY]) ctx.setFx(JSON.parse(values[FX_KEY]));
+    if (values[CROSSFADE_KEY]) crossfade.set(JSON.parse(values[CROSSFADE_KEY]));
+    ctx.sync.flush();
+    toast('Réglages importés');
+    setTimeout(() => location.reload(), RELOAD_DELAY_MS);
+  }
+
+  async function paste() {
+    const values = await promptSheet({
+      title: 'Coller une sauvegarde',
+      fields: [{ name: 'backup', label: 'Texte de la sauvegarde', placeholder: '{"format":"spotirust-settings"…}', multiline: true, maxLength: 2 * 1024 * 1024, required: true }],
+      confirmLabel: 'Continuer',
+    });
+    await restore(values?.backup);
+  }
+
+  const save = h('button', { type: 'button', class: 'chip', onclick: guarded(async () => {
+    const { how } = await exportSettings({ native: Capacitor.isNativePlatform() });
+    if (EXPORT_DONE[how]) toast(EXPORT_DONE[how]);
+  }) }, 'Exporter');
+  const load = h('button', { type: 'button', class: 'chip', onclick: () => menu('Importer des réglages', [
+    { label: 'Choisir un fichier', icon: 'folderOpen', run: guarded(async () => restore(await chooseBackup())) },
+    { label: 'Coller le texte', icon: 'copy', run: guarded(paste) },
+  ]) }, 'Importer');
+
+  return section('Sauvegarde', h('div', { class: 'settings-group' },
+    settingRow('Réglages de l’app', 'Effets, mix, courbes, couleurs, lecteur, fondu, haptique, dossiers, miniatures (sans les photos) et titres exclus. Ni compte, ni mot de passe, ni historique.', null),
+    h('div', { class: 'setting-actions' }, save, load)));
+}
+
 function hapticSection() {
   const enabled = toggleRow('Retour haptique', 'Une légère secousse sous le doigt quand tu touches un bouton, un interrupteur ou un onglet.',
     () => readHapticPrefs().enabled, () => { writeHapticPrefs({ enabled: !readHapticPrefs().enabled }); show(); });
@@ -389,7 +463,8 @@ function hapticSection() {
 export function renderSettings(container, ctx, focus = null) {
   const sync = syncSection(ctx);
   const appearance = appearanceSection();
-  const playback = playbackSection();
+  // Fondu et Mix sont joués par le lecteur natif de l'iPhone : sur Android, le réglage ne ferait rien.
+  const playback = nativePlayback ? playbackSection() : null;
   const accounts = accountsSection(ctx);
   if (focus === 'accounts') requestAnimationFrame(() => accounts.scrollIntoView({ block: 'start' }));
   container.append(
@@ -397,17 +472,19 @@ export function renderSettings(container, ctx, focus = null) {
     h('div', { class: 'settings-stack' },
       sync.node,
       appearance.node,
-      playback.node,
+      playback?.node,
       stageSection(),
+      coversSection(),
       hapticSection(),
       accounts,
       section('Stockage', h('div', { class: 'settings-group' }, storageRow('Titres Crossfade gardés', 'audio', 'audioBytes'), storageRow('Données Spotify', 'api', 'apiBytes'))),
+      backupSection(ctx),
       section('Diagnostic', h('div', { class: 'settings-group' },
         settingRow('Erreurs récentes', 'Ce que Spotify ou Crossfade ont refusé, avec le code et le message exact.', h('button', { type: 'button', class: 'chip', onclick: openErrorLog }, 'Voir'))))),
   );
   return () => {
     sync.dispose();
     appearance.dispose();
-    playback.dispose();
+    playback?.dispose();
   };
 }

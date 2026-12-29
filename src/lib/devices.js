@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { playerRequest, playerBudgetSpent, toTrack } from './spotify.js';
+import { playerRequest, playerBudgetSpent, toPlayable } from './spotify.js';
 
 // Spotify Connect, calqué sur le bureau (app/ui/js/player.js : followRemote, mirrorRemote, remoteCommand ; sidepanel.js : transfer).
 // Une lecture sur un autre appareil est affichée ici et pilotée d'ici, sans jouer sur l'iPhone.
@@ -13,6 +13,11 @@ const QUEUE_MIN_INTERVAL_MS = 4000;
 const URIS_BEFORE = 20;
 const URIS_MAX = 100;
 const RESUME_MIN_S = 1;
+// Au-delà, on revérifie qu'aucun autre appareil ne joue avant de reprendre l'ancien titre ici.
+const STALE_POLL_MS = 4000;
+const CHECK_TIMEOUT_MS = 1500;
+const TRACK_END_MARGIN_MS = 700;
+const PEER_SETTLE_MS = 500;
 const REPEAT_CYCLE = { off: 'context', context: 'track', track: 'off' };
 const UNKNOWN_DEVICE = 'un autre appareil';
 export const LOCAL_DEVICE = 'local';
@@ -50,6 +55,9 @@ export class Connect extends EventTarget {
     this.queue = { at: -Infinity, uri: null, value: null };
     // iOS : l'écran verrouillé suit l'autre appareil, il faut donc continuer à le sonder app en arrière-plan.
     this.pollHidden = false;
+    this.polledAt = -Infinity;
+    // Dernier état connu des ordinateurs SpotiRust du compte, pour relire Spotify dès qu'il change.
+    this.peers = new Map();
     player.addEventListener('localplay', () => this.onLocalPlay());
   }
 
@@ -74,7 +82,32 @@ export class Connect extends EventTarget {
   schedule() {
     clearTimeout(this.timer);
     if (!this.started || (document.hidden && !this.hiddenAllowed())) return;
-    this.timer = setTimeout(() => this.poll(), this.remote ? POLL_REMOTE_MS : POLL_IDLE_MS);
+    this.timer = setTimeout(() => this.poll(), this.nextDelay());
+  }
+
+  // Relu juste après la fin prévue du titre distant, sinon à intervalle régulier.
+  nextDelay() {
+    const { remote } = this;
+    if (!remote) return POLL_IDLE_MS;
+    if (!remote.playing || !remote.track.durationMs) return POLL_REMOTE_MS;
+    const left = remote.track.durationMs - this.position() * 1000;
+    return Math.min(POLL_REMOTE_MS, Math.max(0, left) + TRACK_END_MARGIN_MS);
+  }
+
+  // Un ordinateur du compte change de titre ou d'état : l'affichage suit sans attendre le prochain sondage.
+  followPeers(devices) {
+    const next = new Map(devices.filter((device) => device.connectId).map((device) => [device.connectId, `${device.track?.uri ?? ''}|${Boolean(device.paused)}`]));
+    const moved = [...next].some(([id, key]) => this.peers.get(id) !== key) || [...this.peers.keys()].some((id) => !next.has(id));
+    this.peers = next;
+    if (!moved || !this.started || (document.hidden && !this.hiddenAllowed())) return;
+    clearTimeout(this.peerTimer);
+    this.peerTimer = setTimeout(() => this.poll(), PEER_SETTLE_MS);
+  }
+
+  // Attend de savoir si un autre appareil joue, mais jamais longtemps : hors ligne, la reprise reste possible.
+  async check() {
+    if (this.remote || performance.now() - this.polledAt < STALE_POLL_MS) return;
+    await Promise.race([this.poll({ force: true }), new Promise((resolve) => setTimeout(resolve, CHECK_TIMEOUT_MS))]);
   }
 
   // Comme au bureau : pas de sondage tant que la musique joue ici, ni juste après l'avoir reprise.
@@ -84,16 +117,17 @@ export class Connect extends EventTarget {
     const turn = ++this.turn;
     let data;
     try {
-      data = await playerRequest('GET', '/me/player');
+      data = await playerRequest('GET', '/me/player', { params: { additional_types: 'track,episode' } });
     } catch (error) {
       console.warn('Lecture distante illisible', error);
       if (turn === this.turn) this.schedule();
       return;
     }
     if (turn !== this.turn) return;
+    this.polledAt = performance.now();
     if (!force && quiet()) return this.schedule();
     const device = data && typeof data === 'object' ? data.device : null;
-    const track = device ? toTrack(data.item) : null;
+    const track = device ? toPlayable(data.item) : null;
     // Un appareil resté en pause depuis longtemps n'est pas repris d'office : seulement s'il joue ou s'il vient d'être choisi.
     if (device && track && (this.remote || data.is_playing || this.adoptId === device.id)) this.mirror(data, track);
     else if (this.remote) this.leave();
@@ -135,7 +169,7 @@ export class Connect extends EventTarget {
 
   position() {
     const remote = this.remote;
-    if (!remote) return this.player.audio.currentTime || 0;
+    if (!remote) return this.player.position;
     const ms = remote.positionMs + (remote.playing ? performance.now() - remote.at : 0);
     return Math.max(0, Math.min(ms, remote.track.durationMs || ms)) / 1000;
   }
@@ -162,17 +196,32 @@ export class Connect extends EventTarget {
     this.remote.at = performance.now();
   }
 
+  // Premier démarrage après une relance : si un autre appareil joue déjà, il s'affiche et rien n'est lancé ni coupé.
+  async startLocal(action) {
+    if (!this.player.restored) return action();
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      // Le contexte audio veut le geste de l'utilisateur : il est créé avant la vérification réseau.
+      this.player.ensureGraph().catch((error) => console.warn('Contexte audio non créé', error));
+      await this.check();
+    } finally {
+      this.checking = false;
+    }
+    if (!this.remote) return action();
+  }
+
   async toggle() {
-    if (!this.remote) return this.player.toggle();
+    if (!this.remote) return this.startLocal(() => this.player.toggle());
     this.freezePosition();
     this.remote.playing = !this.remote.playing;
     this.emitChange();
     await this.command('PUT', this.remote.playing ? '/me/player/play' : '/me/player/pause');
   }
 
-  next() { return this.remote ? this.command('POST', '/me/player/next') : this.player.next(); }
+  next() { return this.remote ? this.command('POST', '/me/player/next') : this.startLocal(() => this.player.next()); }
 
-  previous() { return this.remote ? this.command('POST', '/me/player/previous') : this.player.previous(); }
+  previous() { return this.remote ? this.command('POST', '/me/player/previous') : this.startLocal(() => this.player.previous()); }
 
   async seek(seconds) {
     if (!this.remote) return this.player.seek(seconds);
@@ -239,7 +288,7 @@ export class Connect extends EventTarget {
     const uri = this.remote?.track.uri ?? null;
     if (!force && this.queue.uri === uri && performance.now() - this.queue.at < QUEUE_MIN_INTERVAL_MS) return this.queue.value;
     const data = await playerRequest('GET', '/me/player/queue');
-    const value = { current: toTrack(data?.currently_playing), next: (Array.isArray(data?.queue) ? data.queue : []).map((item) => toTrack(item)).filter(Boolean) };
+    const value = { current: toPlayable(data?.currently_playing), next: (Array.isArray(data?.queue) ? data.queue : []).map((item) => toPlayable(item)).filter(Boolean) };
     this.queue = { at: performance.now(), uri, value };
     return value;
   }
@@ -253,7 +302,7 @@ export class Connect extends EventTarget {
     try {
       if (local) {
         const { uris, offset } = uriWindow(this.player.queue, this.player.index);
-        const positionMs = Math.round((this.player.audio.currentTime || 0) * 1000);
+        const positionMs = Math.round(this.player.position * 1000);
         await playerRequest('PUT', '/me/player/play', { params: { device_id: device.id }, data: { uris, offset, position_ms: positionMs } });
         this.player.audio.pause();
         this.remote = {
@@ -317,11 +366,13 @@ export class Connect extends EventTarget {
   }
 }
 
-// Sortie audio de l'iPhone (haut-parleur, AirPods, AirPlay) : plugin natif local, ios/App/App/AudioRoutePlugin.swift.
+// Sortie audio du téléphone (haut-parleur, casque, AirPlay) : plugins natifs AudioRoutePlugin.swift et AudioRoutePlugin.java.
 const AudioRoutePlugin = registerPlugin('AudioRoute');
 
 export const audioRoute = {
-  supported: Capacitor.getPlatform() === 'ios',
+  supported: Capacitor.isNativePlatform(),
+  // Le sélecteur de sortie n'existe que sur iOS.
+  selectable: Capacitor.getPlatform() === 'ios',
   current: () => AudioRoutePlugin.current(),
   show: () => AudioRoutePlugin.show(),
   onChange: (listener) => AudioRoutePlugin.addListener('routeChange', listener),

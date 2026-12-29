@@ -33,6 +33,8 @@ pub struct Params {
     pub lowpass: f32,
     /// Compresseur à attaque lente : laisse passer l'impact des kicks puis tasse le reste, d'où le punch.
     pub punch: f32,
+    /// Rouvre le haut écrasé par la compression (shelf d'air + exciter) et nettoie le bas-médium boueux. Embellit, ne restaure pas.
+    pub enhance: f32,
     /// Retire ce qui est au centre du mixage, la voix en général, en gardant les graves.
     pub karaoke: f32,
     /// Moins de bits et moins d'échantillons : le son granuleux d'une vieille console.
@@ -65,6 +67,7 @@ impl Default for Params {
             pan8d_period: PAN8D_PERIOD.fallback,
             lowpass: MIX.fallback,
             punch: MIX.fallback,
+            enhance: MIX.fallback,
             karaoke: MIX.fallback,
             lofi: MIX.fallback,
             width: WIDTH.fallback,
@@ -90,6 +93,7 @@ pub struct Settings {
     pub(crate) pan8d_period: f32,
     pub(crate) lowpass: f32,
     pub(crate) punch: f32,
+    pub(crate) enhance: f32,
     pub(crate) karaoke: f32,
     pub(crate) lofi: f32,
     pub(crate) width: f32,
@@ -123,6 +127,7 @@ impl From<&Params> for Settings {
             pan8d_period: PAN8D_PERIOD.bound(params.pan8d_period),
             lowpass: MIX.bound(params.lowpass),
             punch: MIX.bound(params.punch),
+            enhance: MIX.bound(params.enhance),
             karaoke: MIX.bound(params.karaoke),
             lofi: MIX.bound(params.lofi),
             width: WIDTH.bound(params.width),
@@ -170,6 +175,7 @@ mod tests {
             pan8d_period: f32::NEG_INFINITY,
             lowpass: 2.0,
             punch: 3.0,
+            enhance: 4.0,
             karaoke: -1.0,
             lofi: f32::INFINITY,
             width: f32::NAN,
@@ -192,6 +198,7 @@ mod tests {
         assert_eq!(settings.pan8d_period, 9.0);
         assert_eq!(settings.lowpass, 1.0);
         assert_eq!(settings.punch, 1.0);
+        assert_eq!(settings.enhance, 1.0);
         assert_eq!([settings.karaoke, settings.lofi, settings.width], [0.0; 3]);
         assert_eq!(settings.vinyl, 0.0);
         assert_eq!(settings.vinyl_speed, 4.0);

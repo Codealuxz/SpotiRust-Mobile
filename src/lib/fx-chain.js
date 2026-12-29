@@ -33,7 +33,7 @@ const PCM_MAX = 32767;
 // Au-delà, le décodage complet en mémoire devient risqué sur un téléphone (environ 12 minutes d'Opus).
 export const DECODE_LIMIT_BYTES = 12 * 1024 * 1024;
 
-export const NATIVE_MISSING = ['punch', 'lofi', 'vinyl', 'normalize'];
+export const NATIVE_MISSING = ['punch', 'lofi', 'vinyl', 'normalize', 'quality'];
 
 class EngineStatus extends EventTarget {
   constructor() {

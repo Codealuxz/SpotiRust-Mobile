@@ -3,6 +3,7 @@ import { OAuthClient } from './oauth.js';
 import { SPOTIFY } from './config.js';
 import { cachedApi, invalidateApi, clearCache } from './cache.js';
 import { ApiError, detailOf } from './api-error.js';
+import { largestImage } from './cover-quality.js';
 
 const PAGE_SIZE = 50;
 // Spotify plafonne la recherche à 10 résultats par type pour les apps en mode développement.
@@ -23,6 +24,7 @@ const LIFETIMES = [
   ['/me', 6 * HOUR],
   ['/playlists/', 5 * MINUTE],
   ['/search', 30 * MINUTE],
+  ['/shows/', 30 * MINUTE],
 ];
 // Catalogue (albums, artistes) : il ne change pour ainsi dire jamais.
 const DEFAULT_LIFETIME = 24 * HOUR;
@@ -65,7 +67,15 @@ async function call(method, path, { params, data, retried = false } = {}) {
     const retryAfter = res.headers?.['Retry-After'] ?? res.headers?.['retry-after'] ?? null;
     throw new ApiError({ service: 'Spotify', path: route, status: res.status, detail: detailOf(res.data), retryAfter });
   }
+  if (method === 'GET') for (const listener of responseListeners) listener(route, res.data);
   return res.data;
+}
+
+// Réponses de lecture vues passer, pour les plugins.
+const responseListeners = new Set();
+export function onResponse(listener) {
+  responseListeners.add(listener);
+  return () => responseListeners.delete(listener);
 }
 
 const refreshListeners = new Set();
@@ -114,6 +124,13 @@ export function playerRequest(method, path, { params, data } = {}) {
   return call(method, path, { params, data: method === 'GET' ? undefined : (data ?? {}) });
 }
 
+// Demande d'un plugin : lecture directe, et la copie gardée de ce qu'il modifie est oubliée.
+export async function pluginRequest(method, path, options = {}) {
+  const value = await playerRequest(method, path, options);
+  if (method !== 'GET' && !path.startsWith('/me/player')) await forgetCached(path.split('?')[0].replace(/\/(items|tracks|images)$/, (part) => (path.startsWith('/me/') ? part : '')));
+  return value;
+}
+
 export const playerBudgetSpent = () => budgetSpent();
 
 export async function clearSpotifyCache() {
@@ -132,7 +149,7 @@ async function collect(firstPath, max = Infinity) {
   return items.slice(0, max);
 }
 
-const bestImage = (images) => images?.[0]?.url ?? null;
+const bestImage = largestImage;
 
 export function toTrack(raw, albumOverride) {
   if (!raw || raw.type !== 'track' || raw.is_local) return null;
@@ -178,6 +195,56 @@ const toAlbum = (a) => a && ({
 });
 
 const toArtist = (a) => a && ({ kind: 'artist', id: a.id, name: a.name, cover: bestImage(a.images), genres: a.genres ?? [] });
+
+const SUMMARY_MAX = 240;
+
+// Les descriptions de podcasts contiennent parfois du HTML : seul le texte est gardé.
+function textOnly(raw) {
+  const value = String(raw ?? '');
+  const text = /[<&]/.test(value) ? new DOMParser().parseFromString(value, 'text/html').body.textContent ?? '' : value;
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+const toShow = (s) => s && ({
+  kind: 'show',
+  id: s.id,
+  uri: s.uri ?? `spotify:show:${s.id}`,
+  name: s.name ?? '',
+  publisher: s.publisher ?? '',
+  description: textOnly(s.description),
+  count: Number.isFinite(s.total_episodes) ? s.total_episodes : null,
+  cover: bestImage(s.images),
+});
+
+// Même forme qu'un titre, pour passer dans la file et le lecteur ; « show » manque dans la page d'une émission.
+export function toEpisode(raw, show = toShow(raw?.show)) {
+  if (!raw?.id || !raw.uri || (raw.type && raw.type !== 'episode')) return null;
+  const summary = textOnly(raw.description);
+  return {
+    kind: 'episode',
+    id: raw.id,
+    uri: raw.uri,
+    name: raw.name ?? '',
+    artists: [show?.name || 'Podcast'],
+    artistIds: [],
+    album: show?.name ?? '',
+    albumId: null,
+    showId: show?.id ?? null,
+    publisher: show?.publisher ?? '',
+    durationMs: raw.duration_ms ?? 0,
+    explicit: Boolean(raw.explicit),
+    cover: bestImage(raw.images) ?? show?.cover ?? null,
+    released: raw.release_date ?? '',
+    summary: summary.length > SUMMARY_MAX ? `${summary.slice(0, SUMMARY_MAX)}…` : summary,
+    resumeMs: Math.max(0, raw.resume_point?.resume_position_ms ?? 0),
+    played: Boolean(raw.resume_point?.fully_played),
+    popularity: null,
+    isrc: null,
+  };
+}
+
+// Lecture en cours et file d'un autre appareil : un titre ou un épisode.
+export const toPlayable = (raw) => (raw?.type === 'episode' ? toEpisode(raw) : toTrack(raw));
 
 const withAdded = (track, entry) => track && { ...track, addedAt: entry?.added_at ?? null };
 
@@ -252,12 +319,13 @@ export async function fetchArtist(id) {
 }
 
 export async function search(query) {
-  const page = await get('/search', { q: query, type: 'track,artist,album,playlist', limit: SEARCH_LIMIT });
+  const page = await get('/search', { q: query, type: 'track,artist,album,playlist,show', limit: SEARCH_LIMIT });
   return {
     tracks: (page.tracks?.items ?? []).map((t) => toTrack(t)).filter(Boolean),
     artists: (page.artists?.items ?? []).map(toArtist).filter(Boolean),
     albums: (page.albums?.items ?? []).map(toAlbum).filter(Boolean),
     playlists: (page.playlists?.items ?? []).map(toPlaylist).filter(Boolean),
+    shows: (page.shows?.items ?? []).map(toShow).filter(Boolean),
   };
 }
 
@@ -266,6 +334,7 @@ const SEARCH_KINDS = {
   artist: { key: 'artists', map: (a) => toArtist(a) },
   album: { key: 'albums', map: (a) => toAlbum(a) },
   playlist: { key: 'playlists', map: (p) => toPlaylist(p) },
+  show: { key: 'shows', map: (s) => toShow(s) },
 };
 
 // Une seule catégorie, page par page : sert aux onglets de la recherche.
@@ -286,10 +355,41 @@ export async function likedStates(tracks) {
   return states;
 }
 
+const LIBRARY_PATHS = { episode: '/me/episodes', show: '/me/shows' };
+
+// Vaut aussi pour un épisode à enregistrer ou une émission à suivre.
 export async function setLiked(track, liked) {
   await call(liked ? 'PUT' : 'DELETE', '/me/library', { params: { uris: track.uri } });
-  for (const key of cache.keys()) if (key.startsWith(LIKED_PATH)) cache.delete(key);
-  await invalidateApi(LIKED_PATH).catch((error) => console.warn('Invalidation des titres likés impossible', error));
+  await forgetCached(LIBRARY_PATHS[track.uri.split(':')[1]] ?? LIKED_PATH);
+}
+
+const SHOWS_MAX = 200;
+
+export async function fetchSavedShows() {
+  const items = await collect(`/me/shows?limit=${PAGE_SIZE}`, SHOWS_MAX);
+  return items.map((entry) => toShow(entry?.show)).filter(Boolean);
+}
+
+// « next » compte aussi les épisodes retirés, absents de « items ».
+function episodePage(page, offset, map) {
+  const raw = page?.items ?? [];
+  return { items: raw.map(map).filter(Boolean), total: page?.total ?? null, next: page?.next ? offset + raw.length : null };
+}
+
+export async function fetchSavedEpisodes(offset = 0) {
+  return episodePage(await get('/me/episodes', { limit: PAGE_SIZE, offset }), offset, (entry) => toEpisode(entry?.episode));
+}
+
+export async function fetchShowEpisodes(show, offset = 0) {
+  return episodePage(await get(`/shows/${encodeURIComponent(show.id)}/episodes`, { limit: PAGE_SIZE, offset }), offset, (raw) => toEpisode(raw, show));
+}
+
+// La fiche d'une émission porte déjà sa première page d'épisodes : un seul appel.
+export async function fetchShow(id) {
+  const raw = await get(`/shows/${encodeURIComponent(id)}`);
+  const show = toShow(raw);
+  const page = raw.episodes?.items ? episodePage(raw.episodes, 0, (episode) => toEpisode(episode, show)) : await fetchShowEpisodes(show);
+  return { show, page };
 }
 
 const TOP_FULL = 50;
@@ -340,7 +440,7 @@ async function write(method, path, options) {
   try {
     return await call(method, path, options);
   } catch (error) {
-    if (/Spotify 403/.test(error.message)) throw new Error('Spotify refuse la modification : reconnecte Spotify dans les réglages pour autoriser les playlists');
+    if (error.status === 403) throw new Error('Spotify refuse la modification : reconnecte Spotify dans les réglages pour autoriser les playlists');
     throw error;
   }
 }

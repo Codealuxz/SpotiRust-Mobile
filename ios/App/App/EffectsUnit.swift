@@ -72,6 +72,11 @@ final class EffectsAudioUnit: AUAudioUnit {
         super.deallocateRenderResources()
     }
 
+    // Platine : 1 rend le son direct, 2 freine, 3 démarre.
+    func spin(_ action: UInt32, seconds: Double) {
+        sr_dsp_spin(state.dsp, action, Float(seconds))
+    }
+
     func apply(_ next: SrParams) {
         params = next
         guard let dsp = state.dsp else { return }
@@ -102,6 +107,107 @@ final class EffectsAudioUnit: AUAudioUnit {
     }
 }
 
+// Une platine du lecteur : son côté du fondu ou du Mix (crossing.rs), avant le mélange avec l'autre.
+final class DeckAudioUnit: AUAudioUnit {
+    static let componentDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: fourCC("srdk"),
+        componentManufacturer: fourCC("Cdlx"),
+        componentFlags: 0,
+        componentFlagsMask: 0
+    )
+
+    private static let registration: Void = {
+        AUAudioUnit.registerSubclass(DeckAudioUnit.self, as: componentDescription, name: "SpotiRust: Platine", version: 1)
+    }()
+
+    static func makeNode() -> AVAudioUnitEffect {
+        _ = registration
+        return AVAudioUnitEffect(audioComponentDescription: componentDescription)
+    }
+
+    struct Crossing {
+        let leaving: Bool
+        let kind: UInt32
+        let seconds: Double
+        let beat: Double
+    }
+
+    private final class RenderState {
+        var deck: OpaquePointer?
+        var scratch: AVAudioPCMBuffer?
+    }
+
+    private let state = RenderState()
+    private let inputBus: AUAudioUnitBus
+    private let outputBus: AUAudioUnitBus
+    private var inputs: AUAudioUnitBusArray!
+    private var outputs: AUAudioUnitBusArray!
+    // Gardé ici : la platine n'est allouée qu'au démarrage du moteur, parfois après la demande.
+    private var crossing: Crossing?
+
+    override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        inputBus = try AUAudioUnitBus(format: format)
+        outputBus = try AUAudioUnitBus(format: format)
+        try super.init(componentDescription: componentDescription, options: options)
+        inputs = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inputBus])
+        outputs = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
+        maximumFramesToRender = 4096
+    }
+
+    override var inputBusses: AUAudioUnitBusArray { inputs }
+    override var outputBusses: AUAudioUnitBusArray { outputs }
+    override var canProcessInPlace: Bool { true }
+
+    override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        guard inputBus.format.channelCount == outputBus.format.channelCount else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FormatNotSupported))
+        }
+        state.scratch = AVAudioPCMBuffer(pcmFormat: outputBus.format, frameCapacity: maximumFramesToRender)
+        state.deck = sr_deck_new(Float(outputBus.format.sampleRate))
+        if let crossing { cross(crossing) }
+    }
+
+    override func deallocateRenderResources() {
+        let deck = state.deck
+        state.deck = nil
+        state.scratch = nil
+        sr_deck_free(deck)
+        super.deallocateRenderResources()
+    }
+
+    func cross(_ next: Crossing?) {
+        crossing = next
+        guard let deck = state.deck else { return }
+        guard let next else { return sr_deck_clear(deck) }
+        sr_deck_cross(deck, next.leaving ? 1 : 0, next.kind, Float(next.seconds), Float(next.beat))
+    }
+
+    override var internalRenderBlock: AUInternalRenderBlock {
+        let state = self.state
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            let output = UnsafeMutableAudioBufferListPointer(outputData)
+            if output.first?.mData == nil, let scratch = state.scratch {
+                let own = UnsafeMutableAudioBufferListPointer(scratch.mutableAudioBufferList)
+                for index in 0..<min(output.count, own.count) {
+                    output[index].mData = own[index].mData
+                    output[index].mDataByteSize = frameCount * UInt32(MemoryLayout<Float>.size)
+                }
+            }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, outputData)
+            guard status == noErr else { return status }
+            guard let deck = state.deck, let left = output.first?.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let right = output.count > 1 ? output[1].mData?.assumingMemoryBound(to: Float.self) : nil
+            sr_deck_process(deck, left, right, frameCount)
+            return noErr
+        }
+    }
+}
+
 extension SrParams {
     // Clés de engineParams() côté JS (src/lib/fx.js).
     init(_ object: [String: Any]) {
@@ -126,6 +232,7 @@ extension SrParams {
         normalize = value("normalize", 0)
         mono = value("mono", 0)
         balance = value("balance", 0)
+        enhance = value("enhance", 0)
         let bands = (object["bands"] as? [[String: Any]] ?? []).prefix(Int(SR_MAX_BANDS))
         band_count = UInt32(bands.count)
         withUnsafeMutableBytes(of: &band_frequency) { raw in

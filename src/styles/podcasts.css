@@ -1,0 +1,26 @@
+/* Podcasts : lignes d'épisode et page d'une émission. */
+.episode .row-main { align-items: flex-start; gap: 12px; padding: 10px 0 10px 8px; }
+.list > .track-row.episode { contain-intrinsic-size: auto 116px; }
+.episode .row-text { gap: 4px; }
+.episode-play { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%; background: var(--raised); color: var(--text); transition: transform 220ms var(--spring), background-color 180ms var(--ease), color 180ms var(--ease); }
+.episode .row-main:active .episode-play { transform: scale(1.08); }
+.episode.is-current .episode-play { background: var(--accent); color: var(--accent-ink); }
+.episode.is-searching .episode-play, .episode.is-searching .row-cover { animation: pulse 700ms var(--ease) infinite alternate; }
+.episode-name, .episode-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow: hidden; overflow-wrap: anywhere; }
+.episode-name { line-height: 1.3; }
+.episode-summary { color: var(--muted); font-size: 13px; line-height: 1.4; }
+.episode-meta { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.episode-origin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-status { flex: none; color: var(--text); font-weight: 600; }
+.episode-status.is-done { color: var(--accent); }
+.episode-progress { display: block; height: 3px; margin-top: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.episode-progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left; transition: transform 400ms var(--ease); }
+.episode-count { flex: none; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.show-meta { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.show-about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; width: calc(100% - 32px); margin: 4px 16px 0; overflow: hidden; overflow-wrap: anywhere; color: var(--muted); font-size: 14px; line-height: 1.45; text-align: left; transition: color 160ms var(--ease); }
+.show-about.is-open { display: block; }
+.show-about:active { color: var(--text); }
+@media (prefers-reduced-motion: reduce) {
+  .episode.is-searching .episode-play, .episode.is-searching .row-cover { animation: none; opacity: .5; }
+  .episode-play, .episode-progress i { transition: none; }
+}

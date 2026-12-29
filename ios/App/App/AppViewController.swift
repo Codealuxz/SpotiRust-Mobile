@@ -5,6 +5,7 @@ import Capacitor
 class AppViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(AudioRoutePlugin())
+        bridge?.registerPluginInstance(ScreenAwakePlugin())
         bridge?.registerPluginInstance(NativePlayerPlugin())
         bridge?.registerPluginInstance(TabBarPlugin())
         bridge?.registerPluginInstance(WatchPlugin())

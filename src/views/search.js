@@ -3,6 +3,7 @@ import { h, icon, toast } from '../ui.js';
 import { search, searchKind } from '../lib/spotify.js';
 import { section, listRow, trackRow, skeletonRows, emptyState, errorState, pageHeader } from './common.js';
 import { swipeActions } from './save.js';
+import { renderShow, showMenu } from './podcasts.js';
 
 const DEBOUNCE_MS = 350;
 const HISTORY_KEY = 'search.recent';
@@ -30,8 +31,9 @@ const TABS = [
   { id: 'artist', label: 'Artistes' },
   { id: 'album', label: 'Albums' },
   { id: 'playlist', label: 'Playlists' },
+  { id: 'show', label: 'Podcasts' },
 ];
-const ALL_PREVIEW = { track: 5, artist: 4, album: 4, playlist: 4 };
+const ALL_PREVIEW = { track: 5, artist: 4, album: 4, playlist: 4, show: 4 };
 const BROWSE = ['Pop', 'Rap français', 'Hip-hop', 'Rock', 'Électro', 'House', 'Jazz', 'Lo-fi', 'R&B', 'Indie', 'Classique', 'Afro', 'Metal', 'Funk', 'Soul', 'Reggaeton'];
 
 async function forget() {
@@ -43,7 +45,7 @@ export function renderSearch(container, ctx) {
   let seq = 0;
   let tab = 'all';
   const input = h('input', {
-    class: 'search-input', type: 'search', placeholder: 'Titres, artistes, albums, playlists', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, enterkeyhint: 'search',
+    class: 'search-input', type: 'search', placeholder: 'Titres, artistes, podcasts…', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, enterkeyhint: 'search',
     oninput: () => { clearTimeout(timer); timer = setTimeout(run, DEBOUNCE_MS); },
     onkeydown: (event) => { if (event.key === 'Enter') { clearTimeout(timer); input.blur(); run(); } },
   });
@@ -78,13 +80,14 @@ export function renderSearch(container, ctx) {
     if (kind === 'track') return trackRow(item, { onplay: () => ctx.play(items, i, `Recherche · ${query}`), onmenu: () => ctx.trackMenu(item), swipe: swipeActions(ctx, item) }, i);
     if (kind === 'artist') return listRow({ image: item.cover, title: item.name, subtitle: 'Artiste', round: true, onclick: () => ctx.open(item), onmenu: () => ctx.itemMenu(item) }, i);
     if (kind === 'album') return listRow({ image: item.cover, title: item.name, subtitle: `${item.year} · ${item.artists.join(', ')}`, onclick: () => ctx.open(item), onmenu: () => ctx.itemMenu(item) }, i);
-    return listRow({ image: item.cover, title: item.name, subtitle: item.owner, onclick: () => ctx.open(item), onmenu: () => ctx.itemMenu(item) }, i);
+    if (kind === 'show') return listRow({ image: item.cover, title: item.name, subtitle: item.publisher || 'Podcast', onclick: () => ctx.push(renderShow, item), onmenu: () => showMenu(ctx, item) }, i);
+    return listRow({ image: item.cover, playlist: item, title: item.name, subtitle: item.owner, onclick: () => ctx.open(item), onmenu: () => ctx.itemMenu(item) }, i);
   };
 
   async function runAll(query, mine) {
     const found = await search(query);
     if (mine !== seq) return;
-    const groups = [['track', 'Titres', found.tracks], ['artist', 'Artistes', found.artists], ['album', 'Albums', found.albums], ['playlist', 'Playlists', found.playlists]];
+    const groups = [['track', 'Titres', found.tracks], ['artist', 'Artistes', found.artists], ['album', 'Albums', found.albums], ['playlist', 'Playlists', found.playlists], ['show', 'Podcasts', found.shows]];
     const blocks = groups.filter(([, , items]) => items.length).map(([kind, title, items]) => {
       const more = items.length > ALL_PREVIEW[kind] ? h('button', { class: 'link-btn', onclick: () => selectTab(kind) }, 'Voir plus') : null;
       return section(title, h('div', { class: 'list' }, items.slice(0, ALL_PREVIEW[kind]).map(rowFor(kind, items, query))), { aside: more });

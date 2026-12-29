@@ -241,3 +241,10 @@
   .fx-section, .fx-eq-band, .mix-card, .fx-engine, .fx-summary.is-fresh, .is-rolling, .is-shaking { animation: none; }
   .fx-segmented-thumb, .mix-sig i, .fx-eq-fill, .fx-eq-thumb, .dial-thumb, .mix-card, .fx-section-head .icon, .fx-reset .icon, .fx-reset-all .icon { transition: none; }
 }
+
+.fx-output-eq { margin-top: 10px; min-width: 0; }
+.fx-output-eq[hidden] { display: none; }
+.fx-output-name { display: block; max-width: 220px; line-height: 38px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.fx-plugins-row { display: flex; padding: 0 16px 12px; }
+.fx-plugins { display: inline-flex; align-items: center; gap: 8px; }

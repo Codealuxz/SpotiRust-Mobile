@@ -58,7 +58,7 @@ export function startPresence({ sync, player, connect }) {
   // Lecture sur un autre appareil (Spotify Connect) : cet iPhone ne joue rien lui-même.
   function nowPlaying() {
     const track = player.current;
-    if (!track || connect.remote || !MEDIA_URI.test(track.uri ?? '')) return { track: null, paused: true, position: 0 };
+    if (!track || player.restored || connect.remote || !MEDIA_URI.test(track.uri ?? '')) return { track: null, paused: true, position: 0 };
     const duration = Number.isFinite(player.audio.duration) && player.audio.duration > 0 ? player.audio.duration * 1000 : track.durationMs ?? 0;
     return {
       track: {

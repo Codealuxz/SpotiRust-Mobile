@@ -46,7 +46,7 @@ function quickPicks(ctx, playlists, recent) {
   const picks = uniqueBy([...fromHistory, ...playlists], (p) => p.id).slice(0, QUICK_TILES - 1);
   return h('div', { class: 'quick-grid' },
     tile({ title: 'Titres likés', liked: true, onclick: () => ctx.open({ kind: 'liked' }), onmenu: () => ctx.itemMenu({ kind: 'liked' }) }, 0),
-    picks.map((p, i) => tile({ image: p.cover, title: p.name, onclick: () => ctx.open(p), onmenu: () => ctx.itemMenu(p) }, i + 1)));
+    picks.map((p, i) => tile({ image: p.cover, playlist: p, title: p.name, onclick: () => ctx.open(p), onmenu: () => ctx.itemMenu(p) }, i + 1)));
 }
 
 function madeBySpotirust(ctx, playlists) {
@@ -58,6 +58,7 @@ function madeBySpotirust(ctx, playlists) {
   })).then((entries) => {
     const items = entries.map(({ kind, playlist, entry }, i) => playlist ? card({
       image: playlist.cover,
+      playlist,
       title: playlist.name,
       subtitle: 'Playlist SpotiRust',
       onclick: () => ctx.open(playlist),
@@ -182,7 +183,7 @@ async function renderAll(body, ctx, token) {
   }
   if (playlists?.length) {
     body.append(section('Tes playlists', shelf(playlists.slice(0, SHELF_MAX).map((p, i) => card({
-      image: p.cover, title: p.name, subtitle: `${p.count} titres`, onclick: () => ctx.open(p), onmenu: () => ctx.itemMenu(p),
+      image: p.cover, playlist: p, title: p.name, subtitle: `${p.count} titres`, onclick: () => ctx.open(p), onmenu: () => ctx.itemMenu(p),
     }, i)))));
   }
   const albums = await pending.albums;
@@ -201,6 +202,7 @@ async function renderFilter(body, ctx, filter, token) {
   if (!token.alive) return;
   body.replaceChildren(h('div', { class: 'list' }, items.map((item, i) => listRow({
     image: item.cover,
+    playlist: item.kind === 'playlist' ? item : null,
     title: item.name,
     subtitle: item.kind === 'playlist' ? `Playlist · ${item.owner}` : item.kind === 'album' ? `Album · ${item.artists.join(', ')}` : 'Artiste',
     round: item.kind === 'artist',

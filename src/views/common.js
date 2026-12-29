@@ -1,5 +1,7 @@
 import { h, icon, cover, formatTime } from '../ui.js';
 import { hapticTap } from '../lib/haptics.js';
+import { playlistCover } from '../lib/thumbs.js';
+import { LIKED_ID } from '../lib/folders.js';
 import { rowSwipe } from './swipe.js';
 
 const STAGGER_MS = 35;
@@ -35,7 +37,11 @@ export function likedCover({ size, className = '' } = {}) {
   return h('div', { class: `cover is-liked ${className}`, style: size ? `width:${size}px;height:${size}px` : null }, svg);
 }
 
-const art = (image, { liked = false, ...options }) => (liked ? likedCover(options) : cover(image, options));
+// `playlist` : { id, cover }, pour afficher la miniature choisie à la place de la pochette.
+export function art(image, { liked = false, playlist = null, ...options }) {
+  if (liked) return playlistCover({ id: LIKED_ID, cover: null }, options, () => likedCover(options));
+  return playlist ? playlistCover(playlist, options) : cover(image, options);
+}
 
 function scaleInto(source, side) {
   const canvas = document.createElement('canvas');
@@ -152,23 +158,23 @@ export function shelf(items) {
   return h('div', { class: 'shelf' }, items);
 }
 
-export function card({ image, title, subtitle, round = false, liked = false, onclick, onmenu }, index = 0) {
+export function card({ image, title, subtitle, round = false, liked = false, playlist = null, onclick, onmenu }, index = 0) {
   return stagger(longPress(h('button', { class: `card pressable ${round ? 'card-round' : ''}`, onclick },
-    art(image, { round, liked, className: 'card-cover' }),
+    art(image, { round, liked, playlist, className: 'card-cover' }),
     h('span', { class: 'card-title' }, title),
     subtitle ? h('span', { class: 'card-sub' }, subtitle) : null), onmenu), index);
 }
 
-export function tile({ image, title, liked = false, onclick, onmenu }, index = 0) {
+export function tile({ image, title, liked = false, playlist = null, onclick, onmenu }, index = 0) {
   return stagger(longPress(h('button', { class: 'tile pressable', onclick },
-    art(image, { liked, className: 'tile-cover' }),
+    art(image, { liked, playlist, className: 'tile-cover' }),
     h('span', { class: 'tile-title' }, title)), onmenu), index);
 }
 
-export function listRow({ image, title, subtitle, round = false, liked = false, onclick, onmenu, trailing }, index = 0) {
+export function listRow({ image, title, subtitle, round = false, liked = false, playlist = null, onclick, onmenu, trailing }, index = 0) {
   return stagger(longPress(h('div', { class: 'row' },
     h('button', { class: 'row-main pressable', onclick },
-      art(image, { round, liked, size: 52, className: 'row-cover' }),
+      art(image, { round, liked, playlist, size: 52, className: 'row-cover' }),
       h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, title), subtitle ? h('span', { class: 'row-sub' }, subtitle) : null)),
     trailing ?? null), onmenu), index);
 }

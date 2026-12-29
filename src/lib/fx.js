@@ -35,6 +35,13 @@ export const NORMALIZE_LEVELS = [
   { id: 'medium', label: 'Moyenne', strength: 0.66 },
   { id: 'high', label: 'Forte', strength: 1 },
 ];
+// Qualité du son : embellissement (aigus rouverts, bas-médium dégagé, harmoniques), pas du lossless. Hors des mix : c'est un réglage d'écoute.
+export const QUALITY_LEVELS = [
+  { id: 'normal', label: 'Normale', enhance: 0 },
+  { id: 'enhanced', label: 'Améliorée', enhance: 0.5 },
+  { id: 'max', label: 'Maximale', enhance: 1 },
+];
+const DEFAULT_QUALITY = 'normal';
 // Le bureau n'applique la normalisation qu'une fois son moteur audio allumé, éteint par défaut : on part donc coupé.
 const DEFAULT_NORMALIZE = 'off';
 // La réverbération du moteur est dix fois trop forte à pleine course : le curseur n'en envoie qu'un dixième, comme au bureau.
@@ -93,6 +100,7 @@ export function neutralSettings() {
     mono: false,
     balance: RANGES.balance.neutral,
     normalize: DEFAULT_NORMALIZE,
+    quality: DEFAULT_QUALITY,
     bandCount: DEFAULT_BAND_COUNT,
     gains: Object.fromEntries(BAND_COUNTS.map((count) => [count, zeros(count)])),
   };
@@ -128,7 +136,7 @@ export function withCurve(settings, curve) {
   return { ...settings, gains: { ...settings.gains, [settings.bandCount]: curveGains(curve, settings.bandCount) } };
 }
 
-function cleanCurve(raw) {
+export function cleanCurve(raw) {
   if (!Array.isArray(raw)) return null;
   return raw
     .filter((point) => Array.isArray(point) && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1])))
@@ -146,6 +154,7 @@ export function sanitizeSettings(raw) {
     if (typeof raw.preservePitch === 'boolean') settings.preservePitch = raw.preservePitch;
     if (typeof raw.mono === 'boolean') settings.mono = raw.mono;
     if (NORMALIZE_LEVELS.some((level) => level.id === raw.normalize)) settings.normalize = raw.normalize;
+    if (QUALITY_LEVELS.some((level) => level.id === raw.quality)) settings.quality = raw.quality;
     if (BAND_COUNTS.includes(raw.bandCount)) settings.bandCount = raw.bandCount;
     // Avant les 4, 8 ou 12 bandes, l'app gardait seulement un tableau de 8 gains.
     const stored = raw.gains ?? (Array.isArray(raw.eq) ? { 8: raw.eq } : null);
@@ -296,6 +305,10 @@ export function describe(settings) {
   return parts.length ? parts.join(' · ') : 'Aucun effet';
 }
 
+// Comparaison en cours : le moteur reçoit le son sans la qualité, le réglage enregistré ne bouge pas.
+let comparing = false;
+export function setComparing(on) { comparing = Boolean(on); }
+
 // Réglages tels que le moteur du bureau les reçoit.
 export function engineParams(settings) {
   const gains = activeGains(settings);
@@ -315,6 +328,7 @@ export function engineParams(settings) {
     vinyl: settings.vinyl,
     speed: settings.rate,
     normalize: NORMALIZE_LEVELS.find((level) => level.id === settings.normalize)?.strength ?? 0,
+    enhance: comparing ? 0 : QUALITY_LEVELS.find((level) => level.id === settings.quality)?.enhance ?? 0,
     mono: settings.mono ? 1 : 0,
     balance: settings.balance,
     bands: BAND_LAYOUTS[settings.bandCount].map((frequency, i) => ({ frequency, gain: gains[i] })),

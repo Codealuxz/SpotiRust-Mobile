@@ -29,7 +29,17 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "hapticsStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setRemote", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearRemote", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setCrossfade", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "setCrossfade", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setMix", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "mixState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setVolume", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pluginLoad", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pluginUnload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pluginsActivate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pluginSet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pluginClear", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pluginOutputs", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pluginFailures", returnType: CAPPluginReturnPromise)
     ]
 
     private struct Item {
@@ -53,6 +63,8 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         var json: [String: Any] { ["id": id, "key": key] }
+        // Un podcast n'est ni fondu ni mixé avec ce qui l'entoure.
+        var isSpeech: Bool { id.hasPrefix("ep_") }
     }
 
     // Budget disque des titres prêts à jouer (Opus en CAF, environ 1 Mo par minute) : rejouer un titre ne retélécharge rien.
@@ -63,10 +75,22 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     private static let historyLimit = 2
     private static let fadeTickSeconds = 0.05
     private static let minimumFadeSeconds = 0.3
+    // Freinage et démarrage de platine, comme au bureau.
+    private static let brakeSeconds = 0.3
+    private static let startSeconds = 0.15
+    // Au-delà de cet écart de tempo, caler le titre entrant s'entendrait : on casse le rythme au lieu de le fondre.
+    private static let mixSyncMax = 0.08
+    private static let mixReturnSeconds = 8.0
+    private static let mixAutoSeconds = [6.0, 8.0, 10.0]
+    private static let mixBrakeSeconds = 1.1
+    private static let tempoClipSeconds = 24.0
 
     private let engine = AVAudioEngine()
     // Deux platines devant la même chaîne : pendant un fondu, le titre suivant démarre sur l'autre.
     private let decks = [AVAudioPlayerNode(), AVAudioPlayerNode()]
+    // Chaque platine a sa vitesse (tempo calé) et son traitement de fondu.
+    private let deckSpeeds = [AVAudioUnitVarispeed(), AVAudioUnitVarispeed()]
+    private let deckShapers = [DeckAudioUnit.makeNode(), DeckAudioUnit.makeNode()]
     private let deckMixer = AVAudioMixerNode()
     private var active = 0
     private var deckFormats: [AVAudioFormat?] = [nil, nil]
@@ -129,6 +153,31 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         let beginFrame: AVAudioFramePosition
         let endFrame: AVAudioFramePosition
     }
+    private enum MixKind: UInt32 {
+        case plain = 0, blend, rise, sink, echo, brake
+        var name: String { ["plain", "blend", "rise", "sink", "echo", "brake"][Int(rawValue)] }
+    }
+    // Enchaînement décidé d'avance : l'écran peut l'annoncer, et il ne change pas en route.
+    private struct MixPlan {
+        let from: String
+        let to: String
+        let kind: MixKind
+        let seconds: Double
+        let deckRate: Double
+        let beat: Double
+    }
+    private var mixOn = false
+    private var mixFixedSeconds: Double = 0
+    private var mixPlan: MixPlan?
+    private var lastMixKind: MixKind?
+    private var tempos: [String: Double] = [:]
+    private var measuring: Set<String> = []
+    // Vitesse propre à la platine active : calée sur l'autre titre, puis ramenée doucement à 1.
+    private var deckRate: Double = 1
+    private var deckRateStep: Double = 0
+    private var vinyl = false
+    private var braking = false
+    private var brakeTurn = 0
     private var crossfadeSeconds: Double = 0
     private var fade: Fade?
     private var fadeTimer: Timer?
@@ -137,6 +186,8 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     override public func load() {
         Self.shared = self
         for deck in decks { engine.attach(deck) }
+        for unit in deckSpeeds { engine.attach(unit) }
+        for unit in deckShapers { engine.attach(unit) }
         engine.attach(deckMixer)
         engine.attach(effects)
         engine.attach(timePitch)
@@ -281,7 +332,7 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async {
             do {
                 if let current = self.item, current.id != next.id { self.remember(current) }
-                try self.open(next, at: position, autoplay: autoplay)
+                try self.open(next, at: position, autoplay: autoplay, spin: true)
                 call.resolve(self.state)
             } catch {
                 call.reject("lecture impossible : \(error.localizedDescription)")
@@ -293,6 +344,7 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         let items = (call.getArray("items") as? [JSObject] ?? []).compactMap(Item.init)
         DispatchQueue.main.async {
             self.upcoming = items
+            self.measureTempos()
             call.resolve()
         }
     }
@@ -307,14 +359,14 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func play(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            self.resume()
+            self.resume(spin: true)
             call.resolve(self.state)
         }
     }
 
     @objc func pause(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            self.halt()
+            self.halt(spin: true)
             call.resolve(self.state)
         }
     }
@@ -342,9 +394,89 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func setEffects(_ call: CAPPluginCall) {
         let params = SrParams(call.options as? [String: Any] ?? [:])
         DispatchQueue.main.async {
+            self.vinyl = params.vinyl > 0
             (self.effects.auAudioUnit as? EffectsAudioUnit)?.apply(params)
             call.resolve()
         }
+    }
+
+    // Volume propre à l'app : celui de l'iPhone reste aux boutons.
+    @objc func setVolume(_ call: CAPPluginCall) {
+        let volume = Float(min(max(call.getDouble("volume") ?? 1, 0), 1))
+        DispatchQueue.main.async {
+            self.engine.mainMixerNode.outputVolume = volume
+            call.resolve()
+        }
+    }
+
+    // MARK: plugins
+
+    private static let pluginOutputLimit = 256
+
+    // La compilation d'un effet prend du temps : elle reste hors du fil principal, comme tout ce qui bâtit la rangée.
+    @objc func pluginLoad(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), let encoded = call.getString("data"), let data = Data(base64Encoded: encoded) else {
+            return call.reject("effet illisible")
+        }
+        work.async {
+            let raw = data.withUnsafeBytes { bytes in
+                sr_plugins_load(id, bytes.bindMemory(to: UInt8.self).baseAddress, UInt32(data.count))
+            }
+            guard let answer = Self.takeString(raw) else { return call.reject("effet refusé") }
+            guard answer.hasPrefix("+") else { return call.reject(String(answer.dropFirst())) }
+            call.resolve(["description": String(answer.dropFirst())])
+        }
+    }
+
+    @objc func pluginUnload(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { return call.reject("id manquant") }
+        work.async {
+            sr_plugins_unload(id)
+            call.resolve()
+        }
+    }
+
+    @objc func pluginsActivate(_ call: CAPPluginCall) {
+        let ids = (call.getArray("ids") as? [String] ?? []).joined(separator: "\n")
+        work.async {
+            sr_plugins_activate(ids)
+            call.resolve()
+        }
+    }
+
+    @objc func pluginSet(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), let index = call.getInt("index"), index >= 0, let value = call.getDouble("value") else {
+            return call.reject("réglage illisible")
+        }
+        sr_plugins_set(id, UInt32(index), Float(value))
+        call.resolve()
+    }
+
+    @objc func pluginClear(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { return call.reject("id manquant") }
+        sr_plugins_clear(id)
+        call.resolve()
+    }
+
+    @objc func pluginOutputs(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { return call.reject("id manquant") }
+        var values = [Float](repeating: 0, count: Self.pluginOutputLimit)
+        let count = sr_plugins_outputs(id, &values, UInt32(values.count))
+        call.resolve(["values": values.prefix(Int(count)).map(Double.init)])
+    }
+
+    @objc func pluginFailures(_ call: CAPPluginCall) {
+        let lines = Self.takeString(sr_plugins_failures())?.split(separator: "\n") ?? []
+        call.resolve(["failures": lines.map { line -> [String: String] in
+            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+            return ["id": parts[0], "reason": parts.count > 1 ? parts[1] : ""]
+        }])
+    }
+
+    private static func takeString(_ raw: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let raw else { return nil }
+        defer { sr_string_free(raw) }
+        return String(cString: raw)
     }
 
     @objc func setIsrc(_ call: CAPPluginCall) {
@@ -364,9 +496,40 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         let seconds = max(0, min(call.getDouble("seconds") ?? 0, 30))
         DispatchQueue.main.async {
             self.crossfadeSeconds = seconds
-            if seconds == 0 { self.endFade() }
+            if seconds == 0, !self.mixOn { self.endFade() }
             self.watchFade()
             call.resolve()
+        }
+    }
+
+    // fade : durée fixe en secondes, 0 pour « auto ».
+    @objc func setMix(_ call: CAPPluginCall) {
+        let on = call.getBool("on") ?? false
+        let seconds = max(0, min(call.getDouble("fade") ?? 0, 30))
+        DispatchQueue.main.async {
+            self.mixOn = on
+            self.mixFixedSeconds = seconds
+            self.mixPlan = nil
+            if !on, self.crossfadeSeconds == 0 { self.endFade() }
+            self.measureTempos()
+            self.watchFade()
+            call.resolve()
+        }
+    }
+
+    @objc func mixState(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            var value: [String: Any] = ["on": self.mixOn, "tempos": self.tempos]
+            if let plan = self.nextMix() {
+                value["next"] = [
+                    "to": plan.to,
+                    "kind": plan.kind.name,
+                    "synced": plan.deckRate != 1,
+                    "seconds": plan.seconds,
+                    "in": max(0, self.duration - self.position - plan.seconds) / Double(self.rate),
+                ]
+            }
+            call.resolve(value)
         }
     }
 
@@ -387,7 +550,7 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     private var heardPosition: Double {
         guard playing else { return position }
         let session = AVAudioSession.sharedInstance()
-        return max(0, position - (session.outputLatency + session.ioBufferDuration) * Double(rate))
+        return max(0, position - (session.outputLatency + session.ioBufferDuration) * Double(rate) * deckRate)
     }
     private var duration: Double { file.map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0 }
 
@@ -398,13 +561,14 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         return value
     }
 
-    private func open(_ next: Item, at seconds: Double, autoplay: Bool) throws {
+    private func open(_ next: Item, at seconds: Double, autoplay: Bool, spin: Bool = false) throws {
         guard let url = Self.existingFile(next.id) else { throw NSError(domain: "NativePlayer", code: 1, userInfo: [NSLocalizedDescriptionKey: "titre non préparé"]) }
         let audio = try AVAudioFile(forReading: url)
         remoteMode = false
         remoteItem = nil
         endFade()
         stopNode()
+        setDeckRate(1)
         file = audio
         item = next
         if connectedFormat != audio.processingFormat {
@@ -422,7 +586,8 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         pausedFrame = frame(for: seconds)
         setupCommands()
         describe(next)
-        if autoplay { resume() } else { publishPlayback(); emitState() }
+        if autoplay { resume(spin: spin) } else { publishPlayback(); emitState() }
+        measureTempos()
         reportHapticsAvailability()
     }
 
@@ -430,8 +595,10 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     // n'oblige pas à recâbler la chaîne pendant que l'autre joue encore.
     private func connectDeck(_ index: Int, format: AVAudioFormat) {
         guard deckFormats[index] != format else { return }
-        engine.disconnectNodeOutput(decks[index])
-        engine.connect(decks[index], to: deckMixer, fromBus: 0, toBus: index, format: format)
+        for unit in [decks[index], deckSpeeds[index], deckShapers[index]] as [AVAudioNode] { engine.disconnectNodeOutput(unit) }
+        engine.connect(decks[index], to: deckSpeeds[index], format: format)
+        engine.connect(deckSpeeds[index], to: deckShapers[index], format: format)
+        engine.connect(deckShapers[index], to: deckMixer, fromBus: 0, toBus: index, format: format)
         deckFormats[index] = format
     }
 
@@ -468,8 +635,12 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func resume() {
-        guard file != nil, !playing, startEngine() else { return }
+    // spin : la platine se lance ou freine. Jamais sur une coupure du système (casque débranché, appel).
+    private func resume(spin: Bool = false) {
+        guard file != nil, !playing else { return }
+        cancelBrake()
+        guard startEngine() else { return }
+        if spin, vinyl { platter?.spin(3, seconds: Self.startSeconds) }
         idleTimer?.invalidate()
         idleTimer = nil
         schedule(from: pausedFrame)
@@ -481,14 +652,42 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         emitState()
     }
 
-    private func halt() {
-        guard playing else { return }
+    private var platter: EffectsAudioUnit? { effects.auAudioUnit as? EffectsAudioUnit }
+
+    private func halt(spin: Bool = false) {
+        guard playing else {
+            if braking, !spin { cancelBrake(); keepAliveThenSleep() }
+            return
+        }
         pausedFrame = currentFrame
         endFade()
-        stopNode()
-        keepAliveThenSleep()
+        if spin, vinyl, engine.isRunning, let platter {
+            // Le freinage relit le son qui continue d'arriver : le titre ne s'arrête vraiment qu'à la fin.
+            playing = false
+            generation += 1
+            stopTimers()
+            platter.spin(2, seconds: Self.brakeSeconds)
+            braking = true
+            brakeTurn += 1
+            let turn = brakeTurn
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.brakeSeconds + AVAudioSession.sharedInstance().ioBufferDuration) { [weak self] in
+                guard let self, self.braking, self.brakeTurn == turn else { return }
+                self.cancelBrake()
+                self.keepAliveThenSleep()
+            }
+        } else {
+            stopNode()
+            keepAliveThenSleep()
+        }
         publishPlayback()
         emitState()
+    }
+
+    private func cancelBrake() {
+        guard braking else { return }
+        braking = false
+        node.stop()
+        platter?.spin(1, seconds: 0)
     }
 
     private func keepAliveThenSleep() {
@@ -601,7 +800,12 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         if playing { pausedFrame = currentFrame }
         playing = false
         generation += 1
+        cancelBrake()
         node.stop()
+        stopTimers()
+    }
+
+    private func stopTimers() {
         ticker?.invalidate()
         ticker = nil
         fadeTimer?.invalidate()
@@ -643,23 +847,23 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     // Enchaînement natif : marche même quand le JS dort, le JS se recale ensuite sur l'événement « advance ».
-    private func advance(forward: Bool) -> Bool {
+    private func advance(forward: Bool, spin: Bool = false) -> Bool {
         guard let current = item else { return false }
         if forward {
             guard let next = upcoming.first, Self.existingFile(next.id) != nil else { return false }
             upcoming.removeFirst()
             remember(current)
-            return switchTo(next, direction: 1)
+            return switchTo(next, direction: 1, spin: spin)
         }
         guard let previous = history.last, Self.existingFile(previous.id) != nil else { return false }
         history.removeLast()
         upcoming.insert(current, at: 0)
-        return switchTo(previous, direction: -1)
+        return switchTo(previous, direction: -1, spin: spin)
     }
 
-    private func switchTo(_ next: Item, direction: Int) -> Bool {
+    private func switchTo(_ next: Item, direction: Int, spin: Bool) -> Bool {
         do {
-            try open(next, at: 0, autoplay: true)
+            try open(next, at: 0, autoplay: true, spin: spin)
             notifyListeners("advance", data: ["item": next.json, "direction": direction])
             return true
         } catch {
@@ -673,7 +877,7 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     private func watchFade() {
         fadeTimer?.invalidate()
         fadeTimer = nil
-        guard playing, crossfadeSeconds > 0 || fade != nil else { return }
+        guard playing, mixOn || crossfadeSeconds > 0 || fade != nil || deckRate != 1 else { return }
         let timer = Timer(timeInterval: Self.fadeTickSeconds, repeats: true) { [weak self] _ in self?.fadeTick() }
         // Mode commun : un défilement dans la WebView ne doit pas geler le fondu.
         RunLoop.main.add(timer, forMode: .common)
@@ -682,31 +886,130 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func fadeTick() {
         if let fade { return stepFade(fade) }
-        guard crossfadeSeconds > 0, playing, !repeatOne, !remoteMode, file != nil, let current = item,
-              let next = upcoming.first, next.id != unreadableNext else { return }
-        let length = min(crossfadeSeconds, duration / 2)
+        returnDeckRate()
+        guard mixOn || crossfadeSeconds > 0, playing, !repeatOne, !remoteMode, file != nil, let current = item,
+              let next = upcoming.first, next.id != unreadableNext, !current.isSpeech, !next.isSpeech else { return }
+        let plan = nextMix()
+        let length = min(plan?.seconds ?? crossfadeSeconds, duration / 2)
         let remaining = duration - position
         guard remaining <= length, remaining > Self.minimumFadeSeconds, let url = Self.existingFile(next.id) else { return }
         guard let incoming = try? AVAudioFile(forReading: url) else {
             unreadableNext = next.id
             return
         }
-        beginFade(from: current, to: next, file: incoming)
+        beginFade(from: current, to: next, file: incoming, plan: plan)
     }
 
-    private func beginFade(from current: Item, to next: Item, file incoming: AVAudioFile) {
+    // Style, durée et vitesse du prochain enchaînement du Mix.
+    private func nextMix() -> MixPlan? {
+        guard mixOn, !remoteMode, !repeatOne, fade == nil, let current = item, let next = upcoming.first,
+              !current.isSpeech, !next.isSpeech, file != nil else { return nil }
+        if let plan = mixPlan, plan.from == current.id, plan.to == next.id { return plan }
+        // Tempos pas encore mesurés : on n'arrête rien trop tôt, sauf si la fin approche.
+        let ready = tempos[current.id] != nil && tempos[next.id] != nil
+        guard ready || duration - position < 20 else { return nil }
+        let from = (tempos[current.id] ?? 0) * deckRate
+        let to = tempos[next.id] ?? 0
+        var ratio = 1.0
+        var close = true
+        if from > 0, to > 0 {
+            ratio = from / to
+            while ratio > 2.0.squareRoot() { ratio /= 2 }
+            while ratio < 0.5.squareRoot() { ratio *= 2 }
+            close = abs(ratio - 1) <= Self.mixSyncMax
+        }
+        let kinds: [MixKind] = close ? [.blend, .rise, .sink, .echo] : [.brake, .echo]
+        let kind = kinds.filter { $0 != lastMixKind }.randomElement() ?? .blend
+        let wanted = mixFixedSeconds > 0 ? mixFixedSeconds : Self.mixAutoSeconds.randomElement() ?? 8
+        let plan = MixPlan(
+            from: current.id, to: next.id, kind: kind,
+            seconds: kind == .brake ? min(wanted, Self.mixBrakeSeconds) : wanted,
+            deckRate: close ? ratio : 1, beat: from > 0 ? 60 / from : 0.5
+        )
+        mixPlan = plan
+        return plan
+    }
+
+    private func setDeckRate(_ value: Double) {
+        deckRate = value
+        deckSpeeds[active].rate = Float(value)
+    }
+
+    // Le titre entrant, calé sur l'autre, retrouve sa vitesse sans que ça s'entende.
+    private func returnDeckRate() {
+        guard deckRate != 1 else { return }
+        let next = deckRate + deckRateStep
+        let done = deckRateStep == 0 || (deckRateStep > 0 ? next >= 1 : next <= 1)
+        setDeckRate(done ? 1 : next)
+        guard done else { return }
+        publishPlayback()
+        watchFade()
+    }
+
+    private func measureTempos() {
+        guard mixOn else { return }
+        for track in [item, upcoming.first].compactMap({ $0 }) where !track.isSpeech && tempos[track.id] == nil && !measuring.contains(track.id) {
+            measuring.insert(track.id)
+            work.async {
+                let bpm = Self.tempo(of: track.id)
+                DispatchQueue.main.async {
+                    self.measuring.remove(track.id)
+                    self.tempos[track.id] = bpm
+                }
+            }
+        }
+    }
+
+    // Mesuré au milieu du titre, là où le rythme est installé. 0 : pas de pulsation franche.
+    private static func tempo(of id: String) -> Double {
+        guard let url = existingFile(id), let audio = try? AVAudioFile(forReading: url) else { return 0 }
+        let format = audio.processingFormat
+        let wanted = AVAudioFramePosition(tempoClipSeconds * format.sampleRate)
+        audio.framePosition = max(0, min(audio.length / 3, audio.length - wanted))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(wanted)),
+              (try? audio.read(into: buffer, frameCount: AVAudioFrameCount(wanted))) != nil,
+              let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let count = Int(buffer.frameLength)
+        let sides = Int(format.channelCount)
+        var mono = [Float](repeating: 0, count: count)
+        for side in 0..<sides {
+            for index in 0..<count { mono[index] += channels[side][index] / Float(sides) }
+        }
+        return Double(sr_tempo(mono, UInt32(count), Float(format.sampleRate)))
+    }
+
+    private func shaper(_ index: Int) -> DeckAudioUnit? { deckShapers[index].auAudioUnit as? DeckAudioUnit }
+
+    private func beginFade(from current: Item, to next: Item, file incoming: AVAudioFile, plan: MixPlan?) {
         guard let outgoing = file else { return }
         upcoming.removeFirst()
         remember(current)
         fade = Fade(deck: active, scheduledFrom: startFrame, beginFrame: currentFrame, endFrame: outgoing.length)
+        let kind = plan?.kind ?? .plain
+        let beat = plan?.beat ?? 0.5
+        // Durée comptée à la sortie de la platine sortante, qui peut encore tourner à une autre vitesse.
+        let seconds = Double(outgoing.length - currentFrame) / outgoing.processingFormat.sampleRate / deckRate
+        shaper(active)?.cross(.init(leaving: true, kind: kind.rawValue, seconds: seconds, beat: beat))
         active = 1 - active
         connectDeck(active, format: incoming.processingFormat)
-        node.volume = 0
+        setDeckRate(plan?.deckRate ?? 1)
+        deckRateStep = (1 - deckRate) * Self.fadeTickSeconds / Self.mixReturnSeconds
+        // Après un arrêt de platine, le titre entrant démarre d'un coup : il attend, il n'est pas joué en sourdine.
+        shaper(active)?.cross(kind == .brake ? nil : .init(leaving: false, kind: kind.rawValue, seconds: seconds, beat: beat))
+        if plan != nil {
+            lastMixKind = kind
+            mixPlan = nil
+        }
         file = incoming
         item = next
         pausedFrame = 0
         schedule(from: 0)
-        node.play()
+        if kind == .brake {
+            node.play(at: AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: seconds / Double(rate))))
+        } else {
+            node.play()
+        }
+        measureTempos()
         describe(next)
         emitState()
         notifyListeners("advance", data: ["item": next.json, "direction": 1, "crossfade": true])
@@ -720,11 +1023,8 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
             let frame = fade.scheduledFrom + playerTime.sampleTime
             progress = Double(frame - fade.beginFrame) / Double(max(1, fade.endFrame - fade.beginFrame))
         }
-        let ratio = min(1, max(0, progress))
-        // Courbes à puissance constante : pas de creux de volume au milieu du fondu.
-        leaving.volume = Float(cos(ratio * .pi / 2))
-        node.volume = Float(sin(ratio * .pi / 2))
-        if ratio >= 1 { endFade() }
+        // Les courbes sont tenues par les platines (crossing.rs), à l'échantillon près.
+        if progress >= 1 { endFade() }
     }
 
     // Toute action de l'utilisateur pendant un fondu le termine net : le titre sortant s'arrête.
@@ -732,8 +1032,8 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let fade else { return }
         self.fade = nil
         decks[fade.deck].stop()
-        decks[fade.deck].volume = 1
-        node.volume = 1
+        deckSpeeds[fade.deck].rate = 1
+        for index in deckShapers.indices { shaper(index)?.cross(nil) }
         if crossfadeSeconds == 0 { watchFade() }
     }
 
@@ -822,13 +1122,13 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         switch action {
-        case "play": resume()
-        case "pause": halt()
-        case "toggle": if playing { halt() } else { resume() }
-        case "next": if !advance(forward: true) { notifyListeners("command", data: ["action": "next"]) }
+        case "play": resume(spin: true)
+        case "pause": halt(spin: true)
+        case "toggle": if playing { halt(spin: true) } else { resume(spin: true) }
+        case "next": if !advance(forward: true, spin: true) { notifyListeners("command", data: ["action": "next"]) }
         case "previous":
             if self.position > 3 { seek(to: 0) }
-            else if !advance(forward: false) { notifyListeners("command", data: ["action": "previous"]) }
+            else if !advance(forward: false, spin: true) { notifyListeners("command", data: ["action": "previous"]) }
         case "seek": seek(to: position ?? 0)
         default: return .commandFailed
         }
@@ -919,7 +1219,7 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
             if isPlaying, let isrc = item?.isrc { info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = isrc }
             else { info.removeValue(forKey: MPNowPlayingInfoPropertyInternationalStandardRecordingCode) }
         }
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? (remoteMode ? 1.0 : Double(rate)) : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? (remoteMode ? 1.0 : Double(rate) * deckRate) : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         if remoteMode { info[MPMediaItemPropertyPlaybackDuration] = remoteDuration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
