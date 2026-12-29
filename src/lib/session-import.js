@@ -1,6 +1,6 @@
 import { spotifyAuth, clearSpotifyCache, fetchMe } from './spotify.js';
 import { sbmAuth, SBM_SECRET_KEY } from './sbm.js';
-import { writeSecret } from './secure.js';
+import { readSecret, writeSecret, forgetSecret } from './secure.js';
 
 const CLIENT_ID_PATTERN = /^[0-9a-f]{32}$/i;
 
@@ -43,13 +43,21 @@ async function importSpotify(session) {
   }
 }
 
+// Le secret sert au renouvellement : il est posé avant l'essai, et l'ancien revient si SB'Music refuse.
+async function importSbm(session, secret) {
+  const previous = await readSecret(SBM_SECRET_KEY);
+  if (secret) await writeSecret(SBM_SECRET_KEY, secret);
+  try {
+    await sbmAuth.importSession(pick(session));
+  } catch (error) {
+    if (secret) await (previous ? writeSecret(SBM_SECRET_KEY, previous) : forgetSecret(SBM_SECRET_KEY));
+    throw error;
+  }
+}
+
 export async function importSessions(raw) {
   const payload = parseSessions(raw);
   if (payload.spotify) await importSpotify(payload.spotify);
-  if (payload.sbmSecret) await writeSecret(SBM_SECRET_KEY, payload.sbmSecret);
-  if (payload.sbm) {
-    await writeSecret(sbmAuth.storageKey, pick(payload.sbm));
-    await sbmAuth.load();
-  }
+  if (payload.sbm) await importSbm(payload.sbm, payload.sbmSecret);
   return { spotify: Boolean(payload.spotify), sbm: Boolean(payload.sbm) };
 }

@@ -1,7 +1,6 @@
 import { h, icon, cover, toast, actionSheet, createScale } from '../ui.js';
 import { spotifyAuth, clearSpotifyCache, fetchMe } from '../lib/spotify.js';
-import { sbmAuth, SBM_SECRET_KEY } from '../lib/sbm.js';
-import { readSecret, writeSecret } from '../lib/secure.js';
+import { sbmAuth } from '../lib/sbm.js';
 import { cacheUsage, clearCache } from '../lib/cache.js';
 import { SYNC_STATUS } from '../lib/sync.js';
 import {
@@ -250,20 +249,6 @@ async function logoutFrom(auth, after) {
 
 export const logoutSpotify = () => confirmLogout('Spotify', () => logoutFrom(spotifyAuth, clearSpotifyCache));
 
-// Entré avec Spotify seul (session du PC) : le secret SB'Music n'a encore jamais été demandé.
-async function askSbmSecret() {
-  if (await readSecret(SBM_SECRET_KEY)) return true;
-  const values = await promptSheet({
-    title: "Connecter SB'Music",
-    message: "SB'Music fournit le son. Colle son client secret pour continuer.",
-    fields: [{ name: 'secret', label: 'Client secret', placeholder: "Client secret SB'Music", required: true }],
-    confirmLabel: 'Continuer',
-  });
-  if (!values?.secret) return false;
-  await writeSecret(SBM_SECRET_KEY, values.secret);
-  return true;
-}
-
 function accountsSection(ctx) {
   const { state } = ctx;
   const avatar = h('span', { class: 'profile-avatar' }, icon('user', 26));
@@ -297,7 +282,6 @@ function accountsSection(ctx) {
 
   const reconnect = (label, auth, after) => h('button', { type: 'button', class: 'chip', onclick: async () => {
     try {
-      if (auth === sbmAuth && !(await askSbmSecret())) return;
       await auth.login();
       await ctx.refreshConnections();
       await after?.();

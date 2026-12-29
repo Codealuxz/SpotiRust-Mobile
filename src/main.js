@@ -5,12 +5,11 @@ import './styles/now-playing.css';
 import './styles/features.css';
 import './styles/boot.css';
 import { Preferences } from '@capacitor/preferences';
-import { h, icon, logo, cover, toast, formatTime } from './ui.js';
+import { h, icon, cover, toast, formatTime } from './ui.js';
 import { spotifyAuth, likedStates, setLiked } from './lib/spotify.js';
 import { importSessions as importPastedSessions } from './lib/session-import.js';
 import { openErrorDetail } from './views/errors.js';
-import { sbmAuth, SBM_SECRET_KEY, matchSuggestions, chooseMatch } from './lib/sbm.js';
-import { readSecret, writeSecret } from './lib/secure.js';
+import { sbmAuth, matchSuggestions, chooseMatch } from './lib/sbm.js';
 import { Player } from './lib/player.js';
 import { sanitizeSettings, presetSettings } from './lib/fx.js';
 import { AccountSync } from './lib/sync.js';
@@ -37,11 +36,11 @@ import { initSmartShuffle } from './lib/smart-shuffle.js';
 import { trackListening } from './lib/history.js';
 import { initListenbrainz, sendLike } from './lib/listenbrainz.js';
 import { showBoot } from './views/boot.js';
+import { showOnboarding } from './views/onboarding.js';
 import { openJam } from './views/jam.js';
 import { saveButton, refreshSaveButtons } from './views/save.js';
 import { mountNativeTabBar, selectNativeTab } from './lib/native-tabbar.js';
 import { initWatch } from './lib/watch.js';
-import { createFlowBackground } from './lib/flow-bg.js';
 
 const FX_KEY = 'fx.settings.v2';
 const SYNC_KEY = 'sync.enabled';
@@ -547,73 +546,9 @@ async function refreshConnections() {
   state.connected.sbm = await sbmAuth.load();
 }
 
-function busy(button, task) {
-  return async () => {
-    if (button.disabled) return;
-    button.disabled = true;
-    button.classList.add('is-busy');
-    try {
-      await task();
-    } catch (error) {
-      console.error(error);
-      toast(error.message, 'error');
-    } finally {
-      button.disabled = false;
-      button.classList.remove('is-busy');
-    }
-  };
-}
-
-const LOGIN_POINTS = [
-  'La connexion se fait sur la page de Spotify, dans une fenêtre sécurisée.',
-  "SB'Music fournit le son : effets, vitesse et paroles passent par lui.",
-  'Aucun mot de passe ne passe par cette app.',
-];
-const LOGIN_LOGO = 52;
-
-function loginButton(label, done, onConnect) {
-  const text = h('span', {}, done ? `${label} : connecté` : `Se connecter avec ${label}`);
-  const button = h('button', { class: `login-button ${done ? 'is-done' : ''}` }, text, icon(done ? 'check' : 'play', 14));
-  button.addEventListener('click', busy(button, onConnect));
-  return button;
-}
-
-async function renderSetup() {
+function renderSetup() {
   closeBoot();
-  const hasSecret = Boolean(await readSecret(SBM_SECRET_KEY));
-  const secretInput = h('input', { class: 'field-input', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, placeholder: 'Client secret SB\'Music' });
-  const spotify = loginButton('Spotify', state.connected.spotify, async () => { await spotifyAuth.login(); await refreshConnections(); await boot(); });
-  const sbm = loginButton("SB'Music", state.connected.sbm, async () => {
-    if (!hasSecret) {
-      const secret = secretInput.value.trim();
-      if (!secret) throw new Error('Colle le client secret SB\'Music avant de te connecter');
-      await writeSecret(SBM_SECRET_KEY, secret);
-    }
-    await sbmAuth.login();
-    await refreshConnections();
-    await boot();
-  });
-  const points = h('ul', { class: 'login-points' }, ...LOGIN_POINTS.map((text) => h('li', {}, icon('check', 16), h('span', {}, text))));
-  app.replaceChildren(h('main', { class: 'login' },
-    createFlowBackground('login-flow'),
-    h('div', { class: 'login-card' },
-      logo(LOGIN_LOGO),
-      h('h1', {}, 'Spoti', h('span', {}, 'Rust')),
-      h('p', {}, 'Ton Spotify, dans une app légère : effets audio, paroles mot par mot, radios et vitesse à ta façon.'),
-      h('div', { class: 'login-step' }, spotify, hasSecret ? null : secretInput, sbm),
-      points,
-      importCard())));
-}
-
-function importCard() {
-  const field = h('textarea', { class: 'field-input field-area', rows: 3, autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: false, placeholder: 'Colle ici la session copiée depuis le PC' });
-  const button = h('button', { class: 'btn' }, 'Importer');
-  button.addEventListener('click', busy(button, async () => {
-    if (!field.value.trim()) throw new Error('Colle d’abord les sessions');
-    await importSessions(field.value);
-    field.value = '';
-  }));
-  return h('details', { class: 'login-more' }, h('summary', {}, 'Reprendre la session du PC'), field, button);
+  showOnboarding(app, { state, refreshConnections, onDone: boot });
 }
 
 function startShell() {
@@ -634,7 +569,7 @@ function startShell() {
 
 async function boot() {
   initHaptics(player);
-  // SB'Music se connecte plus tard depuis les réglages : Spotify seul suffit pour entrer.
+  // SB'Music peut être passé pendant la connexion : Spotify seul suffit pour entrer.
   if (!state.connected.spotify) return renderSetup();
   if (!tabbar.childElementCount) {
     startShell();

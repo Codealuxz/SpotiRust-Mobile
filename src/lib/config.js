@@ -1,7 +1,9 @@
 const SCHEME = 'fr.codealuxz.spotirust';
 
+// Apps fournies avec le build : l'utilisateur n'a que son compte à connecter. Il peut relier la sienne à la place.
 export const SPOTIFY = {
   clientId: import.meta.env.VITE_SPOTIFY_CLIENT_ID,
+  dashboardUrl: 'https://developer.spotify.com/dashboard',
   authorizeUrl: 'https://accounts.spotify.com/authorize',
   tokenUrl: 'https://accounts.spotify.com/api/token',
   api: 'https://api.spotify.com/v1',
@@ -11,6 +13,7 @@ export const SPOTIFY = {
 
 export const SBM = {
   clientId: import.meta.env.VITE_SBM_CLIENT_ID,
+  dashboardUrl: 'https://dev.sb-music.com/dashboard',
   authorizeUrl: 'https://sb-music.com/oauth/authorize',
   tokenUrl: 'https://sb-music.com/oauth/token',
   api: 'https://sb-music.com/api/v1',
