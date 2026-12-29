@@ -12,7 +12,7 @@ const SEEK_STEP_S = 10;
 const RESTART_AFTER_S = 3;
 // Titres prêts d'avance côté natif : iOS peut endormir le JS en arrière-plan, le natif enchaîne seul.
 const NATIVE_AHEAD = 3;
-// La recherche SB'Music est gardée en cache : la faire tôt pour les titres suivants rend chaque saut plus rapide.
+// La recherche Crossfade est gardée en cache : la faire tôt pour les titres suivants rend chaque saut plus rapide.
 const RESOLVE_AHEAD = 10;
 // Au-delà, le titre demandé n'est visiblement pas prêt : on coupe l'ancien pour que le son colle à la pochette.
 const SWITCH_PAUSE_MS = 150;
@@ -384,7 +384,7 @@ export class Player extends EventTarget {
     this.resolveAhead(index);
   }
 
-  // Une recherche à la fois : SB'Music limite le rythme, et le son des titres proches passe avant.
+  // Une recherche à la fois : Crossfade limite le rythme, et le son des titres proches passe avant.
   async resolveAhead(index) {
     const token = this.loadToken;
     const targets = [this.trackAt(index - 1)];
@@ -414,7 +414,7 @@ export class Player extends EventTarget {
     this.loadToken++;
     this.index = index;
     const track = this.queue[index];
-    // Le son a déjà changé côté natif : l'interface suit tout de suite, sans attendre une recherche SB'Music.
+    // Le son a déjà changé côté natif : l'interface suit tout de suite, sans attendre une recherche Crossfade.
     this.emit('track', { track, status: 'playing', match: { id: item.id } });
     this.updateMetadata(track);
     this.releaseFar();

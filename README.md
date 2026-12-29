@@ -5,7 +5,7 @@ Version iPhone, Apple Watch et Android de [SpotiRust](https://github.com/Codealu
 - Une seule interface (Capacitor, JS natif) pour l'iPhone et Android.
 - iPhone : lecteur audio natif en Swift et effets DSP écrits en Rust.
 - Android : lecture et effets dans la WebView (Web Audio), connexion et synchro de compte identiques à l'iPhone.
-- Lecture du son via SB'Music, bibliothèque et pilotage des appareils via l'API Spotify.
+- Lecture du son via Crossfade, bibliothèque et pilotage des appareils via l'API Spotify.
 - Télécommande Spotify Connect : un titre lancé sur le PC suit sur l'écran verrouillé.
 - App Apple Watch : lecture en cours, Accueil, Bibliothèque, choix de l'appareil, et lecture directe sur la montre avec des écouteurs Bluetooth.
 - Reprise de la session Spotify du PC : Réglages > Comptes > « Coller une session ».
@@ -14,7 +14,7 @@ Version iPhone, Apple Watch et Android de [SpotiRust](https://github.com/Codealu
 
 - Node.js 20+ et [pnpm](https://pnpm.io)
 - Une app Spotify sur le [dashboard développeur](https://developer.spotify.com/dashboard), avec l'URI de redirection `fr.codealuxz.spotirust://spotify-callback`
-- Un client SB'Music (identifiant, et le secret à coller au premier lancement)
+- Une app Crossfade publique sur le [dashboard développeur](https://dev.cf-music.fr/dashboard), avec l'URI de redirection `fr.codealuxz.spotirust://sbm-callback`
 - iPhone : un compte Apple (gratuit ou payant) et un iPhone en mode développeur
 - Android : JDK 21 et le SDK Android (Android Studio ou les outils en ligne de commande)
 
@@ -116,7 +116,7 @@ pnpm exec cap run android
 
 ### Limites sur Android
 
-- Les effets s'appliquent au son SB'Music. Ils ne peuvent pas s'appliquer au son de l'app Spotify elle-même : Android ne permet pas de remplacer le son d'une autre app.
+- Les effets s'appliquent au son Crossfade. Ils ne peuvent pas s'appliquer au son de l'app Spotify elle-même : Android ne permet pas de remplacer le son d'une autre app.
 - Pas encore de notification de lecture ni de contrôles sur l'écran verrouillé, et Android peut couper la lecture écran éteint au bout de quelques minutes.
 - Pas d'équivalent à la Musique tactile, au choix de sortie AirPlay ni à l'app montre.
 
@@ -137,7 +137,7 @@ Sans clé, le workflow sort une APK de debug, et refuse de publier une release.
 
 | Dossier | Contenu |
 |---|---|
-| `src/` | Interface (JS natif) : vues, lecteur, API Spotify et SB'Music |
+| `src/` | Interface (JS natif) : vues, lecteur, API Spotify et Crossfade |
 | `ios/App/App/` | Plugins natifs Swift : lecteur audio, écran verrouillé, barre d'onglets, relais montre |
 | `ios/App/SpotiRustWatch/` | App Apple Watch (SwiftUI) |
 | `android/` | Projet Android (Capacitor) |

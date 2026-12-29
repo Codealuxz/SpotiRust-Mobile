@@ -1,7 +1,7 @@
 import Foundation
 import AudioToolbox
 
-// Les flux SB'Music sont du WebM/Opus, qu'AVFoundation ne lit pas. On recopie les paquets Opus tels quels
+// Les flux Crossfade sont du WebM/Opus, qu'AVFoundation ne lit pas. On recopie les paquets Opus tels quels
 // dans un fichier CAF : iOS décode alors l'Opus lui-même, sans réencodage ni PCM sur le disque.
 enum WebmOpusError: Error, LocalizedError {
     case notWebm, noOpusTrack, noPackets, audioFile(OSStatus)

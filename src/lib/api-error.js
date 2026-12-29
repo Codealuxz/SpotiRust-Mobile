@@ -1,3 +1,5 @@
+import { SBM } from './config.js';
+
 // Erreur d'API lisible : quel service, quelle action, quel code et pourquoi, au lieu d'un « Spotify 403 » muet.
 const HISTORY_MAX = 30;
 const history = [];
@@ -41,7 +43,7 @@ const SBM_ACTIONS = [
 
 export function actionOf(service, path) {
   const route = String(path ?? '').split('?')[0];
-  const table = service === 'Spotify' ? SPOTIFY_ACTIONS : service === "SB'Music" ? SBM_ACTIONS : [];
+  const table = service === 'Spotify' ? SPOTIFY_ACTIONS : service === SBM.name ? SBM_ACTIONS : [];
   return table.find(([prefix]) => route.startsWith(prefix))?.[1] ?? (route || 'requête');
 }
 

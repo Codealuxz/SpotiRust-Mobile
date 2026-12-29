@@ -8,7 +8,6 @@ const EXPIRY_MARGIN_MS = 60_000;
 // Android ferme l'onglet avant de livrer le lien de retour : on laisse au retour le temps d'arriver.
 const BROWSER_CLOSE_GRACE_MS = 1500;
 const CLIENT_ID_PATTERN = /^[0-9a-f]{32}$/;
-const SECRET_MAX = 200;
 const PROBE_VERIFIER = 'spotirust-verification-du-client-id-0000000000000';
 
 export const cleanClientId = (value) => String(value ?? '').trim().toLowerCase();
@@ -82,10 +81,10 @@ async function postForm(url, fields, service, action) {
 }
 
 export class OAuthClient {
-  constructor({ name, clientId, dashboardUrl, authorizeUrl, tokenUrl, redirectUri, scopes, secretKey }) {
-    Object.assign(this, { name, clientId, dashboardUrl, authorizeUrl, tokenUrl, redirectUri, scopes, secretKey });
-    this.storageKey = `oauth.${name}`;
-    this.appKey = `oauth.app.${name}`;
+  constructor({ name, storageName = name, clientId, dashboardUrl, authorizeUrl, tokenUrl, redirectUri, scopes, secretKey, ownApp = true }) {
+    Object.assign(this, { name, clientId, dashboardUrl, authorizeUrl, tokenUrl, redirectUri, scopes, secretKey, ownApp });
+    this.storageKey = `oauth.${storageName}`;
+    this.appKey = `oauth.app.${storageName}`;
     this.appId = null;
     this.session = null;
     this.refreshing = null;
@@ -94,7 +93,8 @@ export class OAuthClient {
   // Une session reste liée à l'app qui l'a ouverte (celle du PC si elle en vient), même si une autre est reliée depuis.
   async clientFields(clientId = this.session?.clientId ?? this.clientId ?? this.appId) {
     const fields = { client_id: clientId };
-    if (this.secretKey) {
+    // L'app du build est publique : seul le client d'une session reprise du PC peut avoir un secret.
+    if (this.secretKey && clientId !== this.clientId) {
       const secret = await readSecret(this.secretKey);
       if (secret) fields.client_secret = secret;
     }
@@ -102,46 +102,36 @@ export class OAuthClient {
   }
 
   async load() {
-    this.appId = await readSecret(this.appKey);
+    this.appId = this.ownApp ? await readSecret(this.appKey) : null;
     this.session = await readSecret(this.storageKey);
     return Boolean(this.session?.refreshToken || this.session?.accessToken);
   }
 
   // Un code factice suffit : le serveur répond « invalid_client » pour une app inconnue, « invalid_grant » pour une vraie.
-  async checkApp(clientId, secret) {
+  async checkApp(clientId) {
     let res;
     try {
       res = await sendForm(this.tokenUrl, {
         grant_type: 'authorization_code', code: 'verification', redirect_uri: this.redirectUri, client_id: clientId, code_verifier: PROBE_VERIFIER,
-        ...(secret ? { client_secret: secret } : {}),
       });
     } catch (error) {
       console.warn(`App ${this.name} non vérifiée`, error);
       return;
     }
     if (parseBody(res.data)?.error !== 'invalid_client') return;
-    throw new Error(this.secretKey
-      ? `${this.name} refuse cette app : vérifie le Client ID, et le secret si ton app en a un`
-      : `${this.name} ne connaît pas ce Client ID : recopie-le depuis la page de ton app`);
+    throw new Error(`${this.name} ne connaît pas ce Client ID : recopie-le depuis la page de ton app`);
   }
 
-  // Un secret vide garde celui déjà enregistré, sauf si l'app change.
-  async saveApp(rawClientId, rawSecret = '') {
+  async saveApp(rawClientId) {
     const clientId = cleanClientId(rawClientId);
     if (!isClientId(clientId)) throw new Error('Client ID invalide : il faut 32 caractères, chiffres et lettres de a à f');
-    const typed = rawSecret.trim();
-    if (typed.length > SECRET_MAX || /\s/.test(typed)) throw new Error('Client secret invalide : recopie-le en entier, sans espace');
-    const known = this.appId ?? this.session?.clientId ?? this.clientId;
-    const secret = typed || (this.secretKey && known === clientId ? await readSecret(this.secretKey) : null);
-    await this.checkApp(clientId, secret);
-    if (this.secretKey) await (secret ? writeSecret(this.secretKey, secret) : forgetSecret(this.secretKey));
+    await this.checkApp(clientId);
     await writeSecret(this.appKey, clientId);
     this.appId = clientId;
   }
 
-  // Retour à l'app fournie : le secret de l'app personnelle n'a plus lieu d'être.
+  // Retour à l'app fournie.
   async forgetApp() {
-    if (this.secretKey) await forgetSecret(this.secretKey);
     await forgetSecret(this.appKey);
     this.appId = null;
   }

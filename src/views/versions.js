@@ -2,7 +2,7 @@ import { h, icon, toast, formatTime } from '../ui.js';
 import { matchSuggestions, chooseMatch, currentMatch, searchVersions } from '../lib/sbm.js';
 import { openSheet } from './sheet.js';
 
-// « Ce n'est pas le bon titre » : SB'Music a associé un autre fichier, on propose les versions proches ou une recherche libre.
+// « Ce n'est pas le bon titre » : Crossfade a associé un autre fichier, on propose les versions proches ou une recherche libre.
 const DEBOUNCE_MS = 350;
 const DURATION_GAP_S = 3;
 
@@ -27,7 +27,7 @@ function versionRow(version, track, { checked, onPick }) {
 
 export function openVersionPicker(player, track) {
   const list = h('div', { class: 'sheet-list save-list' }, h('p', { class: 'sheet-message' }, 'Recherche des versions…'));
-  const input = h('input', { class: 'save-search', type: 'search', placeholder: 'Chercher une autre version sur SB’Music', enterkeyhint: 'search', autocapitalize: 'off', autocomplete: 'off', spellcheck: false });
+  const input = h('input', { class: 'save-search', type: 'search', placeholder: 'Chercher une autre version sur Crossfade', enterkeyhint: 'search', autocapitalize: 'off', autocomplete: 'off', spellcheck: false });
   const form = h('form', { class: 'version-search', role: 'search', onsubmit: (event) => {
     event.preventDefault();
     clearTimeout(timer);
@@ -91,7 +91,7 @@ export function openVersionPicker(player, track) {
     try {
       const found = await searchVersions(text);
       if (mine !== token) return;
-      show([{ heading: 'Résultats', versions: found, empty: `Rien sur SB’Music pour « ${text} ».` }]);
+      show([{ heading: 'Résultats', versions: found, empty: `Rien sur Crossfade pour « ${text} ».` }]);
     } catch (error) {
       if (mine !== token) return;
       console.error(error);

@@ -317,8 +317,8 @@ function accountsSection(ctx) {
     h('div', { class: 'profile' }, avatar, h('span', { class: 'setting-text' }, name, mail)),
     facts,
     h('div', { class: 'setting-actions' }, reconnect('Spotify', spotifyAuth, clearSpotifyCache), paste, logout('Spotify', spotifyAuth, clearSpotifyCache)),
-    settingRow("SB'Music", state.connected.sbm ? 'Connecté : source du son' : 'Non connecté', null),
-    h('div', { class: 'setting-actions' }, reconnect("SB'Music", sbmAuth), logout("SB'Music", sbmAuth)),
+    settingRow('Crossfade', state.connected.sbm ? 'Connecté : source du son' : 'Non connecté', null),
+    h('div', { class: 'setting-actions' }, reconnect('Crossfade', sbmAuth), logout('Crossfade', sbmAuth)),
     h('p', { class: 'setting-note' }, 'Se déconnecter efface la session de cet iPhone. Tes playlists, tes mix et tes réglages restent en place.')));
 }
 
@@ -401,9 +401,9 @@ export function renderSettings(container, ctx, focus = null) {
       stageSection(),
       hapticSection(),
       accounts,
-      section('Stockage', h('div', { class: 'settings-group' }, storageRow('Titres SB\'Music gardés', 'audio', 'audioBytes'), storageRow('Données Spotify', 'api', 'apiBytes'))),
+      section('Stockage', h('div', { class: 'settings-group' }, storageRow('Titres Crossfade gardés', 'audio', 'audioBytes'), storageRow('Données Spotify', 'api', 'apiBytes'))),
       section('Diagnostic', h('div', { class: 'settings-group' },
-        settingRow('Erreurs récentes', 'Ce que Spotify ou SB\'Music ont refusé, avec le code et le message exact.', h('button', { type: 'button', class: 'chip', onclick: openErrorLog }, 'Voir'))))),
+        settingRow('Erreurs récentes', 'Ce que Spotify ou Crossfade ont refusé, avec le code et le message exact.', h('button', { type: 'button', class: 'chip', onclick: openErrorLog }, 'Voir'))))),
   );
   return () => {
     sync.dispose();

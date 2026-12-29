@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pickMatch, searchQuery } from '../src/lib/match.js';
 
-const API = 'https://sb-music.com/api/v1';
+const API = 'https://cf-music.fr/api/v1';
 const SAMPLE_SIZE = Number(process.argv[2] ?? 30);
 const PAUSE_MS = 800;
 const LIKED_INDEX = join(homedir(), 'Library/Application Support/SpotiRust/liked-index.json');
@@ -35,7 +35,7 @@ async function api(path, token, init = {}) {
 async function clientToken() {
   const { SBM_CLIENT_ID: id, SBM_CLIENT_SECRET: secret } = process.env;
   if (!id || !secret) throw new Error('SBM_TOKEN ou SBM_CLIENT_ID + SBM_CLIENT_SECRET requis dans .env');
-  const res = await fetch('https://sb-music.com/oauth/token', {
+  const res = await fetch('https://cf-music.fr/oauth/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: id, client_secret: secret }),

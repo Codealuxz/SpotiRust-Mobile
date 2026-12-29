@@ -23,8 +23,8 @@ export function parseSessions(raw) {
   }
   if (!payload || typeof payload !== 'object') throw new Error('Texte collé illisible : copie-le en entier');
   if (payload.spotify && !isSession(payload.spotify)) throw new Error('Session Spotify invalide : réexporte-la depuis le PC');
-  if (payload.sbm && !isSession(payload.sbm)) throw new Error("Session SB'Music invalide");
-  if (payload.sbmSecret && typeof payload.sbmSecret !== 'string') throw new Error("Secret SB'Music invalide");
+  if (payload.sbm && !isSession(payload.sbm)) throw new Error("Session Crossfade invalide");
+  if (payload.sbmSecret && typeof payload.sbmSecret !== 'string') throw new Error("Secret Crossfade invalide");
   if (!payload.spotify && !payload.sbm) throw new Error('Aucune session dans le texte collé');
   return payload;
 }
@@ -43,7 +43,7 @@ async function importSpotify(session) {
   }
 }
 
-// Le secret sert au renouvellement : il est posé avant l'essai, et l'ancien revient si SB'Music refuse.
+// Le secret sert au renouvellement : il est posé avant l'essai, et l'ancien revient si Crossfade refuse.
 async function importSbm(session, secret) {
   const previous = await readSecret(SBM_SECRET_KEY);
   if (secret) await writeSecret(SBM_SECRET_KEY, secret);

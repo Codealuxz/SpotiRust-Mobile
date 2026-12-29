@@ -492,13 +492,13 @@ player.addEventListener('track', ({ detail }) => {
 // Titre introuvable : trois versions proches à choisir, le choix est gardé pour les prochaines fois.
 let versionsOpen = false;
 async function offerVersions(track) {
-  if (versionsOpen) return toast(`Introuvable sur SB'Music : ${track.name}`, 'error');
+  if (versionsOpen) return toast(`Introuvable sur Crossfade : ${track.name}`, 'error');
   versionsOpen = true;
   try {
     const versions = await matchSuggestions(track);
     if (!versions.length) {
       versionsOpen = false;
-      return toast(`Introuvable sur SB'Music : ${track.name}`, 'error');
+      return toast(`Introuvable sur Crossfade : ${track.name}`, 'error');
     }
     menu(`Introuvable : ${track.name}. Une de ces versions ?`, versions.map((version) => ({
       label: `${version.title} · ${version.artist} · ${formatTime(version.duration)}`,
@@ -511,7 +511,7 @@ async function offerVersions(track) {
   } catch (error) {
     versionsOpen = false;
     console.warn('Propositions indisponibles', error);
-    toast(`Introuvable sur SB'Music : ${track.name}`, 'error');
+    toast(`Introuvable sur Crossfade : ${track.name}`, 'error');
   }
 }
 
@@ -569,7 +569,7 @@ function startShell() {
 
 async function boot() {
   initHaptics(player);
-  // SB'Music peut être passé pendant la connexion : Spotify seul suffit pour entrer.
+  // Crossfade peut être passé pendant la connexion : Spotify seul suffit pour entrer.
   if (!state.connected.spotify) return renderSetup();
   if (!tabbar.childElementCount) {
     startShell();
@@ -582,7 +582,7 @@ async function boot() {
 async function importSessions(raw) {
   const { spotify, sbm } = await importPastedSessions(raw);
   await refreshConnections();
-  toast(spotify && sbm ? 'Sessions importées' : spotify ? 'Session Spotify importée' : "Session SB'Music importée");
+  toast(spotify && sbm ? 'Sessions importées' : spotify ? 'Session Spotify importée' : "Session Crossfade importée");
   await boot();
 }
 

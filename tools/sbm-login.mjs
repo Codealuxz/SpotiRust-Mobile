@@ -17,7 +17,7 @@ const verifier = base64url(randomBytes(48));
 const challenge = base64url(createHash('sha256').update(verifier).digest());
 const state = base64url(randomBytes(16));
 
-const authorize = new URL('https://sb-music.com/oauth/authorize');
+const authorize = new URL('https://cf-music.fr/oauth/authorize');
 authorize.search = new URLSearchParams({
   response_type: 'code', client_id: env.SBM_CLIENT_ID, redirect_uri: REDIRECT_URI, scope: SCOPES,
   state, code_challenge: challenge, code_challenge_method: 'S256',
@@ -31,7 +31,7 @@ const server = createServer(async (req, res) => {
     if (url.searchParams.get('state') !== state) throw new Error('state invalide');
     const code = url.searchParams.get('code');
     if (!code) throw new Error(url.searchParams.get('error') || 'code absent');
-    const response = await fetch('https://sb-music.com/oauth/token', {
+    const response = await fetch('https://cf-music.fr/oauth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI, client_id: env.SBM_CLIENT_ID, code_verifier: verifier, ...(env.SBM_CLIENT_SECRET && { client_secret: env.SBM_CLIENT_SECRET }) }),

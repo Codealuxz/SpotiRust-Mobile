@@ -246,7 +246,7 @@ public class NativePlayerPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let self else { return }
             if let error { return call.reject("téléchargement impossible : \(error.localizedDescription)", "network") }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200, let data, !data.isEmpty else { return call.reject("SB'Music \(status)", String(status)) }
+            guard status == 200, let data, !data.isEmpty else { return call.reject("Crossfade \(status)", String(status)) }
             self.work.async { self.store(data, name: name, keep: keep, call: call) }
         }.resume()
     }

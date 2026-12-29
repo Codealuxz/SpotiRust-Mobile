@@ -25,13 +25,10 @@ const STEPS = [
   {
     done: 'sbm',
     auth: sbmAuth,
-    title: "Connecte ton SB'Music",
+    title: "Connecte ton compte Crossfade",
     lead: 'Pour le son : lecture, effets et vitesse sur ce téléphone.',
-    create: "Crée une app sur SB'Music, ou ouvre celle que tu utilises sur le PC.",
-    open: "Ouvrir le site de SB'Music",
-    uri: 'Ajoute cette adresse de retour à ton app.',
     pcPath: 'Réglages > SB’Music > Copier vers le téléphone',
-    skipNote: "Sans SB'Music, aucun titre ne se lance sur ce téléphone. Tu pourras le connecter dans les Réglages.",
+    skipNote: "Sans Crossfade, aucun titre ne se lance sur ce téléphone. Tu pourras le connecter dans les Réglages.",
   },
 ];
 
@@ -154,7 +151,7 @@ export function showOnboarding(root, { state, refreshConnections, onDone }) {
         h('button', { class: 'login-button is-second', type: 'button', onclick: () => showPc(step) }, icon('computer', 18), h('span', {}, 'Reprendre depuis le PC'))),
       h('p', { class: 'login-note' }, `La connexion se fait sur la page de ${auth.name}. Ton mot de passe ne passe pas par SpotiRust.`),
       h('div', { class: 'login-foot' },
-        h('button', { class: 'login-link is-quiet', type: 'button', onclick: () => showOwnApp(step) }, auth.appId ? 'Ton app est utilisée' : 'Utiliser ma propre app'),
+        auth.ownApp ? h('button', { class: 'login-link is-quiet', type: 'button', onclick: () => showOwnApp(step) }, auth.appId ? 'Ton app est utilisée' : 'Utiliser ma propre app') : null,
         step.skipNote ? h('button', { class: 'login-link is-quiet', type: 'button', onclick: () => onDone() }, 'Plus tard') : null),
       step.skipNote ? h('p', { class: 'login-note' }, step.skipNote) : null);
   }
@@ -162,7 +159,7 @@ export function showOnboarding(root, { state, refreshConnections, onDone }) {
   // Pour ceux qui ont leur propre app développeur : la leur remplace celle du build.
   function showOwnApp(step) {
     const { auth } = step;
-    const draft = drafts.get(step) ?? { clientId: auth.appId ?? '', secret: '' };
+    const draft = drafts.get(step) ?? { clientId: auth.appId ?? '' };
     drafts.set(step, draft);
     const hint = hintLine();
     const submit = actionButton('Se connecter');
@@ -170,10 +167,6 @@ export function showOnboarding(root, { state, refreshConnections, onDone }) {
       class: 'field-input login-input', type: 'text', value: draft.clientId, maxLength: 40, placeholder: 'Client ID', 'aria-label': `Client ID de ton app ${auth.name}`,
       autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: false,
     });
-    const secret = auth.secretKey ? h('input', {
-      class: 'field-input login-input', type: 'password', value: draft.secret, maxLength: 200, placeholder: 'Client secret, si ton app en a un', 'aria-label': `Client secret de ton app ${auth.name}`,
-      autocomplete: 'off', autocapitalize: 'off', spellcheck: false,
-    }) : null;
 
     const check = () => {
       const value = cleanClientId(input.value);
@@ -186,9 +179,8 @@ export function showOnboarding(root, { state, refreshConnections, onDone }) {
       else hint.show(`${value.length} caractères sur ${CLIENT_ID_LENGTH}`);
     };
     input.addEventListener('input', check);
-    secret?.addEventListener('input', () => { draft.secret = secret.value; });
 
-    const fields = h('fieldset', { class: 'login-fields' }, input, secret);
+    const fields = h('fieldset', { class: 'login-fields' }, input);
     const form = h('form', { class: 'login-form' }, fields, hint.node, submit.node);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -198,7 +190,7 @@ export function showOnboarding(root, { state, refreshConnections, onDone }) {
       hint.show('');
       submit.setBusy(true, 'Connexion…');
       try {
-        await auth.saveApp(input.value, secret?.value);
+        await auth.saveApp(input.value);
         await auth.login();
         await checkAccess(step);
         await advance();
@@ -220,7 +212,7 @@ export function showOnboarding(root, { state, refreshConnections, onDone }) {
         h('li', {}, h('span', {}, step.create),
           h('button', { class: 'login-link', type: 'button', onclick: () => Browser.open({ url: auth.dashboardUrl }).catch((error) => hint.show(error.message, true)) }, h('span', {}, step.open), icon('link', 16))),
         h('li', {}, h('span', {}, step.uri), redirectUri(auth.redirectUri)),
-        h('li', {}, h('span', {}, auth.secretKey ? 'Colle ici le Client ID de ton app, et son secret si elle en a un.' : 'Colle ici le Client ID de ton app. Aucun secret n’est demandé.'))),
+        h('li', {}, h('span', {}, 'Colle ici le Client ID de ton app. Aucun secret n’est demandé.'))),
       form,
       auth.appId && auth.clientId ? h('button', { class: 'login-link is-quiet', type: 'button', onclick: () => auth.forgetApp().then(() => { drafts.delete(step); showStep(step); }, (error) => hint.show(error.message, true)) }, 'Revenir à l’app fournie') : null);
     check();

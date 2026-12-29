@@ -21,7 +21,7 @@ const LYRICS_HOLD_MS = 3500;
 const LYRICS_MAX_DISTANCE = 5;
 const PLAIN_LEAD_RATIO = 0.06;
 const PLAIN_TAIL_RATIO = 0.06;
-// L'enregistrement SB'Music peut différer un peu de celui de Spotify : au-delà d'une seconde, les paroles suivent le son réel.
+// L'enregistrement Crossfade peut différer un peu de celui de Spotify : au-delà d'une seconde, les paroles suivent le son réel.
 const LYRICS_DURATION_GAP_S = 1;
 const QUEUE_LIMIT = 100;
 const STAGGER_MAX = 12;

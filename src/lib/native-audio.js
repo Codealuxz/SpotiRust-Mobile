@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { streamAccess, refreshSbmToken } from './sbm.js';
 import { ApiError } from './api-error.js';
+import { SBM } from './config.js';
 
 const RATE_LIMIT_WAIT_MS = 10_000;
 const DOWNLOAD_ATTEMPTS = 3;
@@ -30,8 +31,8 @@ export async function prepareNative(id, blob) {
 // Le natif rejette avec le code HTTP (ou « network ») : on le traduit comme les autres erreurs d'API.
 function nativeDownloadError(error) {
   const action = 'téléchargement du son';
-  if (error.code === 'network') return new ApiError({ service: "SB'Music", action, status: 0, detail: error.message });
-  if (/^\d{3}$/.test(error.code ?? '')) return new ApiError({ service: "SB'Music", action, status: Number(error.code) });
+  if (error.code === 'network') return new ApiError({ service: SBM.name, action, status: 0, detail: error.message });
+  if (/^\d{3}$/.test(error.code ?? '')) return new ApiError({ service: SBM.name, action, status: Number(error.code) });
   return error;
 }
 

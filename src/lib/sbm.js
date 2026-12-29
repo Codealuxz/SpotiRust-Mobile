@@ -6,7 +6,7 @@ import { SBM, MATCH_RETRY_AFTER_MS } from './config.js';
 import { pickMatch, searchQuery, rankCandidates } from './match.js';
 
 export const SBM_SECRET_KEY = 'sbm.clientSecret';
-export const sbmAuth = new OAuthClient({ name: "SB'Music", ...SBM, secretKey: SBM_SECRET_KEY });
+export const sbmAuth = new OAuthClient({ ...SBM, secretKey: SBM_SECRET_KEY });
 
 const sent = [];
 async function throttle() {
@@ -32,7 +32,7 @@ async function request(path, options = {}, attempt = 0) {
     });
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    throw new ApiError({ service: "SB'Music", path, status: 0, detail: error.message });
+    throw new ApiError({ service: SBM.name, path, status: 0, detail: error.message });
   }
   if (res.status === 401 && attempt === 0) {
     await sbmAuth.refresh();
@@ -45,7 +45,7 @@ async function request(path, options = {}, attempt = 0) {
   }
   if (res.status !== 200) {
     const retryAfter = res.headers?.['Retry-After'] ?? res.headers?.['retry-after'] ?? null;
-    throw new ApiError({ service: "SB'Music", path, status: res.status, detail: options.responseType ? null : detailOf(res.data), retryAfter });
+    throw new ApiError({ service: SBM.name, path, status: res.status, detail: options.responseType ? null : detailOf(res.data), retryAfter });
   }
   return res.data;
 }
